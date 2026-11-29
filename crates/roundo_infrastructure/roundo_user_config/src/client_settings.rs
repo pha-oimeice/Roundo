@@ -26,6 +26,7 @@ pub struct ClientSettingsConfig {
     pub controls: ClientControlSettingsConfig,
     pub camera: ClientCameraSettingsConfig,
     pub world: ClientWorldSettingsConfig,
+    pub ui: ClientUiConfig,
     /// Client-owned resource identities, independent of editable display names.
     pub input_slots: BTreeMap<String, ClientInputSlotConfig>,
     pub input_categories: Vec<ClientInputCategoryConfig>,
@@ -80,6 +81,20 @@ pub struct ClientWorldSettingsConfig {
     pub chunk_view_distance: f32,
     /// Maximum conservative geometric displacement in physical viewport pixels.
     pub geometry_lod_pixel_error: f32,
+}
+
+/// Persistent Option category expansion. Unlisted input categories start expanded.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientUiConfig {
+    pub graphics_collapsed: bool,
+    pub collapsed_input_categories: BTreeSet<String>,
+}
+
+/// The currently declared name identifies an input category; its list index can change.
+pub enum ClientOptionCategory<'a> {
+    Graphics,
+    Input(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

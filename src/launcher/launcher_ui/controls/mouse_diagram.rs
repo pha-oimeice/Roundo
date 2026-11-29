@@ -2,7 +2,7 @@ use bevy::{prelude::*, scene::Scene};
 use roundo_infrastructure::user_config::ClientInputKey as Key;
 
 use super::super::{DIVIDER, SIDEBAR};
-use super::{DeviceKey, control_button_with_hit_insets, key_label, toggle_key_filter};
+use super::{DeviceKey, key_label, list_button_with_hit_insets, toggle_key_filter};
 
 const WIDTH: f32 = 256.;
 const HEIGHT: f32 = 354.;
@@ -70,7 +70,7 @@ fn key_scene(key: Key, rect: [f32; 4]) -> impl Scene {
     let layer = i32::from(key == Key::MouseMiddle);
     let node = rect_node(rect);
     bsn! {
-        @control_button_with_hit_insets(key_label(key), UiRect::all(px(-STROKE)))
+        @list_button_with_hit_insets(key_label(key), UiRect::all(px(-STROKE)))
         DeviceKey({Some(key)})
         ZIndex(layer)
         node

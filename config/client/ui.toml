@@ -1,0 +1,3 @@
+# Option category expansion. Unlisted input categories start expanded.
+graphics_collapsed = false
+collapsed_input_categories = []

@@ -5,8 +5,8 @@ use crate::config_document::{ConfigDocument, ReadConfig};
 use crate::{
     ClientCameraSettingsConfig, ClientConfig, ClientControlSettingsConfig,
     ClientInputBindingConfig, ClientInputCategoryConfig, ClientInputSlotConfig,
-    ClientSettingsConfig, ClientWorldSettingsConfig, CommonConfig, GameplayConfig,
-    ItemIdentityConfig, ServerConfig,
+    ClientOptionCategory, ClientSettingsConfig, ClientUiConfig, ClientWorldSettingsConfig,
+    CommonConfig, GameplayConfig, ItemIdentityConfig, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,6 +20,8 @@ use std::{
 pub struct ConfigDirectory {
     root: PathBuf,
 }
+
+const CLIENT_UI_PATH: &str = "client/ui.toml";
 
 #[derive(Serialize, Deserialize)]
 struct ProcessConfig {
@@ -94,6 +96,7 @@ impl ReadConfig for ItemIdentityConfig {}
 impl ReadConfig for ClientControlSettingsConfig {}
 impl ReadConfig for ClientCameraSettingsConfig {}
 impl ReadConfig for ClientWorldSettingsConfig {}
+impl ReadConfig for ClientUiConfig {}
 
 impl ConfigDirectory {
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -114,6 +117,9 @@ impl ConfigDirectory {
         let controls = self.read("client/controls.toml")?;
         let camera = self.read("client/camera.toml")?;
         let world = self.read("client/world.toml")?;
+        let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;
+        let ui_settings = ui.read()?;
+        ui.save::<ClientUiConfig>()?;
         let document = ConfigDocument::open(self.root.join("client/input.toml"))?;
         let input: InputConfig = document.read()?;
         input.validate()?;
@@ -122,6 +128,7 @@ impl ConfigDirectory {
             controls,
             camera,
             world,
+            ui: ui_settings,
             input_slots: input.input_slots,
             input_categories: input.input_categories,
             input_bindings: input.input_bindings,
@@ -168,6 +175,41 @@ impl ConfigDirectory {
             "world" => self.write("client/world.toml", &settings.world, Some(field)),
             _ => Err(format!("unknown setting category for `{key}`")),
         }
+    }
+
+    /// Saves one requested expansion state without replacing other preferences.
+    /// Creates the optional UI document on the first edit and returns its committed values.
+    pub fn save_option_category_expansion(
+        &self,
+        category: ClientOptionCategory<'_>,
+        collapsed: bool,
+    ) -> Result<ClientUiConfig, String> {
+        let path = self.root.join(CLIENT_UI_PATH);
+        let mut document = ConfigDocument::open_optional(path.clone())?;
+        let mut ui: ClientUiConfig = document.read()?;
+        let field = match category {
+            ClientOptionCategory::Graphics => {
+                ui.graphics_collapsed = collapsed;
+                "graphics_collapsed"
+            }
+            ClientOptionCategory::Input(name) => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("cannot save an unnamed input category".into());
+                }
+                if collapsed {
+                    ui.collapsed_input_categories.insert(name.to_owned());
+                } else {
+                    ui.collapsed_input_categories.remove(name);
+                }
+                "collapsed_input_categories"
+            }
+        };
+        document
+            .update(&ui, Some(field))
+            .map_err(|error| format!("cannot edit configuration {}: {error}", path.display()))?;
+        document.save::<ClientUiConfig>()?;
+        Ok(ui)
     }
 
     /// Slot resources and binding edges are replaced together in one file.

@@ -2,7 +2,7 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 use toml::Value as Data;
@@ -17,15 +17,33 @@ pub(super) trait ReadConfig: Serialize + DeserializeOwned {
 
 pub(super) struct ConfigDocument {
     path: PathBuf,
-    source: String,
+    source: Option<String>,
     document: DocumentMut,
 }
 
 impl ConfigDocument {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        let source = std::fs::read_to_string(&path)
-            .map_err(|error| format!("cannot read configuration {}: {error}", path.display()))?;
+        Self::open_document(path, false)
+    }
+
+    pub fn open_optional(path: PathBuf) -> Result<Self, String> {
+        Self::open_document(path, true)
+    }
+
+    fn open_document(path: PathBuf, optional: bool) -> Result<Self, String> {
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => Some(source),
+            Err(error) if optional && error.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "cannot read configuration {}: {error}",
+                    path.display()
+                ));
+            }
+        };
         let document = source
+            .as_deref()
+            .unwrap_or_default()
             .parse()
             .map_err(|error| format!("invalid configuration {}: {error}", path.display()))?;
         Ok(Self {
@@ -92,7 +110,7 @@ impl ConfigDocument {
             T::DEPRECATED_FIELDS,
         );
         let content = self.document.to_string();
-        if content == self.source {
+        if content == self.source.as_deref().unwrap_or_default() {
             return Ok(());
         }
         // Annotation must remain valid for inline tables and dotted keys too.
@@ -102,7 +120,7 @@ impl ConfigDocument {
                 self.path.display()
             )
         })?;
-        replace_file(&self.path, &self.source, &content)
+        replace_file(&self.path, self.source.as_deref(), &content)
             .map_err(|error| format!("cannot save configuration {}: {error}", self.path.display()))
     }
 }
@@ -367,7 +385,7 @@ fn replace_sequence(item: &mut Item, entries: Vec<Item>) -> Result<(), String> {
     Ok(())
 }
 
-fn replace_file(path: &Path, expected: &str, content: &str) -> std::io::Result<()> {
+fn replace_file(path: &Path, expected: Option<&str>, content: &str) -> std::io::Result<()> {
     let staging = path.with_extension("toml.pending");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -376,7 +394,12 @@ fn replace_file(path: &Path, expected: &str, content: &str) -> std::io::Result<(
     let result = (|| {
         // All program writers take the same exclusive staging slot. A document
         // read before another writer committed must not overwrite newer values.
-        if std::fs::read_to_string(path)? != expected {
+        let current = match std::fs::read_to_string(path) {
+            Ok(content) => Some(content),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if current.as_deref() != expected {
             return Err(std::io::Error::other(
                 "configuration changed while being read; reload before saving",
             ));

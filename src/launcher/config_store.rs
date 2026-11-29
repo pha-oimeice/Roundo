@@ -2,8 +2,8 @@
 
 use bevy::prelude::{Res, ResMut};
 use roundo_infrastructure::user_config::{
-    ClientConfig, ClientInputBindingConfig, ClientInputKey, ClientSettingsConfig, ConfigDirectory,
-    MAX_CHUNK_VIEW_DISTANCE, MIN_CHUNK_VIEW_DISTANCE,
+    ClientConfig, ClientInputBindingConfig, ClientInputKey, ClientOptionCategory,
+    ClientSettingsConfig, ConfigDirectory, MAX_CHUNK_VIEW_DISTANCE, MIN_CHUNK_VIEW_DISTANCE,
 };
 
 use super::local_input::LocalBindings;
@@ -23,6 +23,23 @@ impl ClientConfigStore {
 
     pub(crate) fn settings(&self) -> &ClientSettingsConfig {
         &self.settings
+    }
+
+    pub(super) fn toggle_option_category(
+        &mut self,
+        category: ClientOptionCategory<'_>,
+    ) -> Result<(), String> {
+        let collapsed = match category {
+            ClientOptionCategory::Graphics => self.settings.ui.graphics_collapsed,
+            ClientOptionCategory::Input(name) => self
+                .settings
+                .ui
+                .collapsed_input_categories
+                .contains(name.trim()),
+        };
+        self.settings.ui =
+            ConfigDirectory::executable().save_option_category_expansion(category, !collapsed)?;
+        Ok(())
     }
 
     pub(super) fn edit_chunk_view_distance(&mut self, radius: f32) -> Result<(), String> {

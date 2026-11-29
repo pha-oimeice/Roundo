@@ -4,6 +4,7 @@ use bevy::{
     app::AppExit,
     camera::visibility::VisibilitySystems,
     ecs::{
+        component::Mutable,
         message::MessageCursor,
         template::{EntityTemplate, FromTemplate, OptionTemplate},
     },
@@ -11,7 +12,6 @@ use bevy::{
         FeathersPlugins,
         controls::{
             ButtonVariant, FeathersButton, FeathersDialog, FeathersDialogFooter, FeathersScrollbar,
-            FeathersSlider,
         },
         dark_theme::create_dark_theme,
         display::{caption, label as feathers_label},
@@ -20,24 +20,23 @@ use bevy::{
         theme::UiTheme,
     },
     input_focus::{
-        AutoFocus, FocusCause, FocusGained, InputFocus, InputFocusSystems, tab_navigation::TabGroup,
+        AutoFocus, FocusCause, FocusGained, InputFocus, InputFocusSystems,
+        tab_navigation::{TabGroup, TabIndex},
     },
     picking::{
         PickingSystems,
-        events::{PointerCancel, PointerClick, PointerDragEnd, PointerPress, PointerRelease},
+        events::{PointerClick, PointerDragEnd, PointerPress, PointerRelease},
         pointer::{PointerAction, PointerButton, PointerId, PointerInput},
     },
     prelude::*,
     scene::{Scene, SceneList},
-    text::FontSourceTemplate,
+    text::{EditableText, FontSourceTemplate, Underline},
     ui_widgets::{
-        Activate, ControlOrientation, RequestClose, ScrollArea, ScrollIntoView, SelectedTab,
-        SliderPrecision, SliderValue, Tab, TabActivation, TabList, ValueChange,
+        Activate, Button, ControlOrientation, RequestClose, ScrollArea, ScrollIntoView,
+        SelectedTab, Tab, TabActivation, TabList, ValueChange,
     },
 };
-use roundo_infrastructure::user_config::{
-    ClientSettingsConfig, MAX_CHUNK_VIEW_DISTANCE, MIN_CHUNK_VIEW_DISTANCE,
-};
+use roundo_infrastructure::user_config::ClientSettingsConfig;
 
 use super::{
     bundled_assets_root,
@@ -48,6 +47,8 @@ use super::{
 mod controls;
 mod directory;
 mod form;
+mod general;
+mod graphics;
 mod highlight;
 mod local_saves;
 mod pause_menu;
@@ -67,6 +68,8 @@ impl Plugin for LauncherUiPlugin {
         app.add_plugins((
             FeathersPlugins,
             controls::ControlsPlugin,
+            general::GeneralPlugin,
+            graphics::GraphicsPlugin,
             local_saves::LocalSavesPlugin,
             pause_menu::PauseMenuPlugin,
             remote_servers::RemoteDirectoryPlugin,
@@ -107,9 +110,6 @@ struct LauncherOptionButton;
 
 #[derive(Clone, Component, Default)]
 struct OptionWindow;
-
-#[derive(Clone, Component, Default)]
-struct RenderRadiusStatus;
 
 #[derive(Component, FromTemplate)]
 struct LauncherTabBody(Entity);
@@ -217,6 +217,91 @@ fn launcher_label_with_font(font: Handle<Font>, text: impl Into<String>, size: f
     }
 }
 
+fn category_sidebar_scene() -> impl Scene {
+    bsn! {
+        Node {
+            width: percent(30), min_width: px(104), max_width: px(260), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(8),
+            padding: {UiRect::right(px(10))}, border: {UiRect::right(px(1))},
+        }
+        BorderColor::all(DIVIDER)
+    }
+}
+
+fn panel_heading_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
+    bsn! {
+        @launcher_label_with_font(font, title, 16.0)
+        TextLayout::no_wrap()
+        Pickable::IGNORE
+        Underline
+        Node { align_self: AlignSelf::FlexStart, flex_shrink: 0.0 }
+    }
+}
+
+fn category_header_button(name: impl Into<String>) -> impl Scene {
+    bsn! {
+        @list_button(name)
+        Node {
+            height: px(34), padding: {UiRect::horizontal(px(4))}, justify_content: JustifyContent::SpaceBetween,
+            border: {UiRect::bottom(px(1))},
+        }
+        BorderColor::all(DIVIDER)
+    }
+}
+
+fn category_entry_button(name: impl Into<String>) -> impl Scene {
+    bsn! {
+        @list_button(name)
+        highlight::Highlight { idle: Color::NONE }
+        Node {
+            height: px(30), padding: {UiRect::horizontal(px(6))}, justify_content: JustifyContent::FlexStart,
+            border_radius: {BorderRadius::all(px(12))}, overflow: {Overflow::clip()},
+        }
+    }
+}
+
+fn list_button(name: impl Into<String>) -> impl Scene {
+    list_button_with_hit_insets(name, UiRect::ZERO)
+}
+
+fn list_button_with_hit_insets(name: impl Into<String>, insets: UiRect) -> impl Scene {
+    bsn! {
+        Button
+        TabIndex(0)
+        FocusIndicator
+        highlight::Highlight
+        AccessibleLabel({name.into()})
+        Pickable::IGNORE
+        Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_shrink: 0.0 }
+        Children [
+            @primary_pointer_target_scene()
+            Node { left: {insets.left}, right: {insets.right}, top: {insets.top}, bottom: {insets.bottom} }
+        ]
+    }
+}
+
+fn list_label(font: Handle<Font>, name: impl Into<String>, size: f32) -> impl Scene {
+    bsn! {
+        @launcher_label_with_font(font, name, size)
+        TextLayout::no_wrap()
+        Pickable::IGNORE
+    }
+}
+
+fn show_node(node: &mut Node, visibility: &mut Visibility, show: bool) {
+    let (display, value) = if show {
+        (Display::Flex, Visibility::Inherited)
+    } else {
+        (Display::None, Visibility::Hidden)
+    };
+    if node.display != display {
+        node.display = display;
+    }
+    if *visibility != value {
+        *visibility = value;
+    }
+}
+
 fn content_header_divider_scene() -> impl Scene {
     bsn! {
         Node { width: percent(100), height: px(1), flex_shrink: 0.0 }
@@ -309,13 +394,7 @@ fn show_selected_launcher_tab_body(
     for tab in children.iter() {
         let body = tabs.get(tab).expect("launcher tab header");
         let (mut node, mut visibility) = bodies.get_mut(body.0).expect("launcher tab body");
-        if tab == selected {
-            node.display = Display::Flex;
-            *visibility = Visibility::Inherited;
-        } else {
-            node.display = Display::None;
-            *visibility = Visibility::Hidden;
-        }
+        show_node(&mut node, &mut visibility, tab == selected);
     }
 }
 
@@ -353,8 +432,7 @@ fn option_tabs_scene(
     font: &Handle<Font>,
     emoji: &Handle<Font>,
 ) -> impl Scene + use<> {
-    let [general, display, graphics, audio, controls, misc] =
-        option_tab_bodies(settings, font, emoji);
+    let [general, controls, misc] = option_tab_bodies(settings, font, emoji);
     let font = font.clone();
     bsn! {
         @launcher_tabbed_content_layout_scene()
@@ -371,12 +449,6 @@ fn option_tabs_scene(
                     #GeneralTab
                     @launcher_tab_header_scene(font.clone(), "General", #GeneralSettings)
                     --
-                    @launcher_tab_header_scene(font.clone(), "Display", #DisplaySettings)
-                    --
-                    @launcher_tab_header_scene(font.clone(), "Graphics", #GraphicSettings)
-                    --
-                    @launcher_tab_header_scene(font.clone(), "Audio", #AudioSettings)
-                    --
                     @launcher_tab_header_scene(font.clone(), "Controls", #ControlSettings)
                     --
                     @launcher_tab_header_scene(font, "Misc", #MiscSettings)
@@ -390,12 +462,6 @@ fn option_tabs_scene(
             --
             #GeneralSettings @{general}
             --
-            #DisplaySettings @{display}
-            --
-            #GraphicSettings @{graphics}
-            --
-            #AudioSettings @{audio}
-            --
             #ControlSettings @{controls}
             --
             #MiscSettings @{misc}
@@ -407,24 +473,23 @@ fn option_tab_bodies(
     settings: &ClientSettingsConfig,
     font: &Handle<Font>,
     emoji: &Handle<Font>,
-) -> [impl Scene + use<>; 6] {
-    let label = |text: String| -> Box<dyn Scene> {
-        Box::new(launcher_label_with_font(font.clone(), text, 18.0))
-    };
-    let graphics: Box<dyn Scene> = Box::new(graphics_settings_scene(settings, font.clone()));
+) -> [impl Scene + use<>; 3] {
+    let general: Box<dyn Scene> = Box::new(general::general_scene(
+        settings,
+        font.clone(),
+        emoji.clone(),
+    ));
     let controls: Box<dyn Scene> = Box::new(controls::controls_scene(
         settings,
         font.clone(),
         emoji.clone(),
     ));
-    let contents = [
-        (true, label("No general settings available.".into())),
-        (false, label("No display settings available.".into())),
-        (false, graphics),
-        (false, label("No audio settings available.".into())),
-        (false, controls),
-        (false, label("No other settings available.".into())),
-    ];
+    let misc: Box<dyn Scene> = Box::new(launcher_label_with_font(
+        font.clone(),
+        "No other settings available.",
+        18.0,
+    ));
+    let contents = [(true, general), (false, controls), (false, misc)];
     contents.map(|(initially_selected, content)| {
         let (display, visibility) = if initially_selected {
             (Display::Flex, Visibility::Inherited)
@@ -439,67 +504,42 @@ fn option_tab_bodies(
     })
 }
 
-fn graphics_settings_scene(
-    settings: &ClientSettingsConfig,
-    font: Handle<Font>,
-) -> impl Scene + use<> {
-    let radius = settings.world.chunk_view_distance;
-    let lod = settings.world.geometry_lod_pixel_error;
-    bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(8) }
-        Children [
-            @launcher_label_with_font(font.clone(), "Render radius (world units)", 18.0)
-            --
-            @FeathersSlider {
-                @min: MIN_CHUNK_VIEW_DISTANCE,
-                @max: MAX_CHUNK_VIEW_DISTANCE,
-            }
-            SliderValue(radius)
-            SliderPrecision::default()
-            on(change_render_radius)
-            on(cancel_render_radius_drag)
-            --
-            @launcher_label_with_font(font.clone(), "", 18.0)
-            RenderRadiusStatus
-            --
-            @launcher_label_with_font(font, format!("Geometry LOD pixel error (read-only): {lod}"), 18.0)
-        ]
-    }
-}
-
-fn change_render_radius(
-    event: On<ValueChange<f32>>,
-    mut commands: Commands,
-    mut config: ResMut<ClientConfigStore>,
-    mut status: Single<&mut Text, With<RenderRadiusStatus>>,
-) {
-    let radius = if event.is_final {
-        status.0 = config
-            .edit_chunk_view_distance(event.value)
-            .err()
-            .unwrap_or_default();
-        config.settings().world.chunk_view_distance
-    } else {
-        event.value
-    };
-    commands.entity(event.source).insert(SliderValue(radius));
-}
-
-fn cancel_render_radius_drag(
-    event: On<PointerCancel>,
-    config: Res<ClientConfigStore>,
-    mut commands: Commands,
-) {
-    commands
-        .entity(event.entity)
-        .insert(SliderValue(config.settings().world.chunk_view_distance));
-}
-
 fn reveal_focused_tab(event: On<FocusGained>, mut commands: Commands) {
     if event.cause == FocusCause::Navigated {
         commands.trigger(ScrollIntoView {
             entity: event.entity,
         });
+    }
+}
+
+// Both a tab switch and closing the Option window hide the pane through its parent.
+fn reset_hidden_option_page<Page: Component, State: Resource<Mutability = Mutable> + Default>(
+    pages: Query<(Entity, &InheritedVisibility), (With<Page>, Changed<InheritedVisibility>)>,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    mut state: ResMut<State>,
+    mut search_fields: Query<(&mut EditableText, &mut search::SearchQuery)>,
+    mut scroll_positions: Query<&mut ScrollPosition>,
+    mut focus: ResMut<InputFocus>,
+) {
+    for (page, visibility) in &pages {
+        if visibility.get() {
+            continue;
+        }
+        *state = State::default();
+        for child in children.iter_descendants(page) {
+            if let Ok((mut input, mut query)) = search_fields.get_mut(child) {
+                search::clear_search(&mut input, &mut query);
+            }
+            if let Ok(mut scroll) = scroll_positions.get_mut(child) {
+                scroll.0 = Vec2::ZERO;
+            }
+        }
+        if focus.get().is_some_and(|entity| {
+            entity == page || parents.iter_ancestors(entity).any(|parent| parent == page)
+        }) {
+            focus.clear();
+        }
     }
 }
 

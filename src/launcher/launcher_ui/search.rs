@@ -23,6 +23,11 @@ impl SearchQuery {
     }
 }
 
+pub(super) fn clear_search(input: &mut EditableText, query: &mut SearchQuery) {
+    input.clear();
+    query.0.clear();
+}
+
 pub(super) fn search_field_scene(
     font: Handle<Font>,
     emoji: Handle<Font>,

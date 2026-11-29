@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use bevy::{
+    camera::visibility::VisibilitySystems,
     ecs::template::{EntityTemplate, FromTemplate, OptionTemplate},
     feathers::{
         controls::{ButtonVariant, FeathersButton},
@@ -9,19 +10,18 @@ use bevy::{
         font_styles::InheritableFont,
     },
     input::mouse::AccumulatedMouseMotion,
-    input_focus::{
-        FocusCause, InputFocus,
-        tab_navigation::{TabGroup, TabIndex},
-    },
+    input_focus::{FocusCause, InputFocus, InputFocusSystems, tab_navigation::TabGroup},
     picking::{events::PointerClick, pointer::PointerButton},
     prelude::*,
     scene::Scene,
-    text::{FontSourceTemplate, Underline},
+    text::FontSourceTemplate,
     ui::{FixedNode, InteractionDisabled, OverrideClip},
-    ui_widgets::{Activate, Button, SelectedTab, Tab, TabActivation, TabList, ValueChange},
+    ui_widgets::{Activate, SelectedTab, Tab, TabActivation, TabList, ValueChange},
 };
 use bevy_enhanced_input::prelude::Binding;
-use roundo_infrastructure::user_config::{ClientInputKey as Key, ClientSettingsConfig};
+use roundo_infrastructure::user_config::{
+    ClientInputKey as Key, ClientOptionCategory, ClientSettingsConfig,
+};
 use roundo_marionette::LOOK_FUNCTION;
 
 use super::super::{
@@ -29,10 +29,13 @@ use super::super::{
     local_input::{LocalBindings, physical_binding},
 };
 use super::{
-    BACKGROUND, DIVIDER, LauncherFont,
+    BACKGROUND, DIVIDER, LauncherFont, category_entry_button, category_header_button,
+    category_sidebar_scene,
     highlight::{Highlight, set_button_enabled},
-    launcher_label_with_font, launcher_scroll_area_scene, primary_pointer_target_scene,
+    launcher_label_with_font, launcher_scroll_area_scene, list_button, list_button_with_hit_insets,
+    list_label, panel_heading_scene, reset_hidden_option_page,
     search::{SearchQuery, search_field_scene},
+    show_node,
 };
 
 mod device_layout;
@@ -51,10 +54,22 @@ pub(super) struct ControlsCapture;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ControlsState>().add_systems(
-            Update,
-            (capture_binding.in_set(ControlsCapture), update_controls).chain(),
-        );
+        app.init_resource::<ControlsState>()
+            .add_systems(
+                Update,
+                (
+                    capture_binding.in_set(ControlsCapture),
+                    update_controls,
+                    sync_device_tab,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                PostUpdate,
+                reset_hidden_option_page::<ControlsPage, ControlsState>
+                    .after(VisibilitySystems::VisibilityPropagate)
+                    .before(InputFocusSystems::FocusChangeEvents),
+            );
     }
 }
 
@@ -69,10 +84,8 @@ enum Device {
 #[derive(Resource, Default)]
 struct ControlsState {
     device: Device,
-    selected_category: Option<usize>,
     action: Option<String>,
     key_filter: Option<Key>,
-    collapsed: BTreeSet<usize>,
     filtered_collapsed: BTreeSet<usize>,
     capture: Option<Capture>,
     error: String,
@@ -107,6 +120,9 @@ struct DeviceKeyLabel;
 
 #[derive(Clone, Component, Default)]
 struct ControlsPage;
+
+#[derive(Clone, Component, Default)]
+struct DeviceTabList;
 
 #[derive(Clone, Component, Default)]
 struct ActionSearch;
@@ -163,14 +179,9 @@ pub(super) fn controls_scene(
         ControlsPage
         Node { flex_grow: 1.0, min_height: px(0), min_width: px(0), column_gap: px(12) }
         Children [
-            Node {
-                width: percent(30), min_width: px(104), max_width: px(260), flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column, row_gap: px(8),
-                padding: {UiRect::right(px(10))}, border: {UiRect::right(px(1))},
-            }
-            BorderColor::all(DIVIDER)
+            @category_sidebar_scene()
             Children [
-                @controls_heading_scene(font.clone(), "Inputs")
+                @panel_heading_scene(font.clone(), "Inputs")
                 --
                 @{action_list}
                 on(clear_action_on_blank)
@@ -215,7 +226,7 @@ pub(super) fn controls_scene(
                 }
                 BorderColor::all(DIVIDER)
                 Children [
-                    @controls_heading_scene(font.clone(), "Bindings")
+                    @panel_heading_scene(font.clone(), "Bindings")
                     --
                     @{bindings}
                 ]
@@ -229,42 +240,6 @@ pub(super) fn controls_scene(
     }
 }
 
-fn controls_heading_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
-    bsn! {
-        @control_label(font, title, 16.0)
-        Underline
-        Node { align_self: AlignSelf::FlexStart, flex_shrink: 0.0 }
-    }
-}
-
-fn control_button(name: impl Into<String>) -> impl Scene {
-    control_button_with_hit_insets(name, UiRect::ZERO)
-}
-
-fn control_button_with_hit_insets(name: impl Into<String>, insets: UiRect) -> impl Scene {
-    bsn! {
-        Button
-        TabIndex(0)
-        FocusIndicator
-        Highlight
-        AccessibleLabel({name.into()})
-        Pickable::IGNORE
-        Node { align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_shrink: 0.0 }
-        Children [
-            @primary_pointer_target_scene()
-            Node { left: {insets.left}, right: {insets.right}, top: {insets.top}, bottom: {insets.bottom} }
-        ]
-    }
-}
-
-fn control_label(font: Handle<Font>, name: impl Into<String>, size: f32) -> impl Scene {
-    bsn! {
-        @launcher_label_with_font(font, name, size)
-        TextLayout::no_wrap()
-        Pickable::IGNORE
-    }
-}
-
 fn category_scene(
     font: Handle<Font>,
     index: usize,
@@ -274,18 +249,13 @@ fn category_scene(
     bsn! {
         Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
         Children [
-            @control_button(name.clone())
+            @category_header_button(name.clone())
             Category(index)
-            Node {
-                height: px(34), padding: {UiRect::horizontal(px(4))}, justify_content: JustifyContent::SpaceBetween,
-                border: {UiRect::bottom(px(1))},
-            }
-            BorderColor::all(DIVIDER)
             on(toggle_category)
             Children [
-                @control_label(font.clone(), name, 16.0)
+                @list_label(font.clone(), name, 16.0)
                 --
-                @control_label(font, "−", 18.0)
+                @list_label(font, "−", 18.0)
                 CategoryIndicator(index)
             ]
             --
@@ -298,15 +268,10 @@ fn category_scene(
 
 fn action_scene(font: Handle<Font>, id: String, name: String) -> impl Scene {
     bsn! {
-        @control_button(name.clone())
+        @category_entry_button(name.clone())
         ActionRow(id)
-        Highlight { idle: Color::NONE }
-        Node {
-            height: px(30), padding: {UiRect::horizontal(px(6))}, justify_content: JustifyContent::FlexStart,
-            border_radius: {BorderRadius::all(px(12))}, overflow: {Overflow::clip()},
-        }
         on(toggle_action)
-        Children [ @control_label(font, name, 15.0) ]
+        Children [ @list_label(font, name, 15.0) ]
     }
 }
 
@@ -314,6 +279,7 @@ fn device_tab_list_scene(initial: EntityTemplate) -> impl Scene {
     bsn! {
         Node { column_gap: px(4), flex_shrink: 0.0 }
         TabList { activation: TabActivation::Automatic }
+        DeviceTabList
         SelectedTab({OptionTemplate::Some(initial)})
         on(switch_device)
     }
@@ -329,7 +295,7 @@ fn device_tab(font: Handle<Font>, device: Device, title: &'static str) -> impl S
             height: px(27), padding: {UiRect::horizontal(px(6))},
             align_items: AlignItems::Center, justify_content: JustifyContent::Center,
         }
-        Children [ @control_label(font, title, 12.0) ]
+        Children [ @list_label(font, title, 12.0) ]
     }
 }
 
@@ -362,7 +328,7 @@ fn key_scene(font: Handle<Font>, key: PhysicalKey) -> impl Scene {
     };
     let behavior: Box<dyn Scene> = if let Some(input) = key.input {
         Box::new(bsn! {
-            @control_button_with_hit_insets(key_label(input), UiRect::all(px(-1)))
+            @list_button_with_hit_insets(key_label(input), UiRect::all(px(-1)))
             on(toggle_key_filter)
         })
     } else {
@@ -417,16 +383,19 @@ fn toggle_category(
     categories: Query<&Category>,
     search: Single<&SearchQuery, With<ActionSearch>>,
     mut state: ResMut<ControlsState>,
+    mut config: ResMut<ClientConfigStore>,
 ) {
     let index = categories.get(event.entity).expect("category header").0;
-    state.selected_category = Some(index);
-    let collapsed = if is_action_list_filtered(&state, &search) {
-        &mut state.filtered_collapsed
+    if is_action_list_filtered(&state, &search) {
+        if !state.filtered_collapsed.remove(&index) {
+            state.filtered_collapsed.insert(index);
+        }
     } else {
-        &mut state.collapsed
-    };
-    if !collapsed.remove(&index) {
-        collapsed.insert(index);
+        let name = config.settings().input_categories[index].name.clone();
+        state.error = config
+            .toggle_option_category(ClientOptionCategory::Input(&name))
+            .err()
+            .unwrap_or_default();
     }
 }
 
@@ -454,7 +423,7 @@ fn clear_action(state: &mut ControlsState) {
 fn switch_device(
     event: On<ValueChange<Option<Entity>>>,
     devices: Query<&Device, With<Tab>>,
-    mut lists: Query<(&Children, &mut SelectedTab), With<TabList>>,
+    mut lists: Query<(&Children, &mut SelectedTab), With<DeviceTabList>>,
     mut state: ResMut<ControlsState>,
 ) {
     let (children, mut selection) = lists.get_mut(event.source).expect("device tab list");
@@ -463,12 +432,28 @@ fn switch_device(
         .filter(|tab| children.contains(tab))
         .expect("direct child device tab");
     let device = *devices.get(tab).expect("device tab");
+    selection.set_if_neq(SelectedTab(Some(tab)));
     if device != state.device {
-        selection.0 = Some(tab);
         state.device = device;
         state.key_filter = None;
         state.filtered_collapsed.clear();
     }
+}
+
+fn sync_device_tab(
+    state: Res<ControlsState>,
+    list: Single<(&Children, &mut SelectedTab), With<DeviceTabList>>,
+    devices: Query<&Device, With<Tab>>,
+) {
+    if !state.is_changed() {
+        return;
+    }
+    let (children, mut selection) = list.into_inner();
+    let tab = children
+        .iter()
+        .find(|&tab| devices.get(tab).is_ok_and(|device| *device == state.device))
+        .expect("tab for active input device");
+    selection.set_if_neq(SelectedTab(Some(tab)));
 }
 
 fn is_action_list_filtered(state: &ControlsState, search: &SearchQuery) -> bool {
@@ -557,20 +542,6 @@ fn capture_binding(
     }
 }
 
-fn show_node(node: &mut Node, visibility: &mut Visibility, show: bool) {
-    let (display, value) = if show {
-        (Display::Flex, Visibility::Inherited)
-    } else {
-        (Display::None, Visibility::Hidden)
-    };
-    if node.display != display {
-        node.display = display;
-    }
-    if *visibility != value {
-        *visibility = value;
-    }
-}
-
 fn update_controls(
     mut state: ResMut<ControlsState>,
     config: Res<ClientConfigStore>,
@@ -582,7 +553,7 @@ fn update_controls(
     mut elements: Query<(Entity, &mut Node, &mut Visibility)>,
     actions: Query<(Entity, &ActionRow)>,
     layout: (
-        Query<(Entity, &Category, &ChildOf)>,
+        Query<(&Category, &ChildOf)>,
         Query<(Entity, &ActionGroup)>,
         Query<(Entity, &DevicePanel)>,
     ),
@@ -614,9 +585,6 @@ fn update_controls(
     if search.is_changed() && !state.filtered_collapsed.is_empty() {
         state.filtered_collapsed.clear();
     }
-    if !page.get() && state.capture.is_some() {
-        state.capture = None;
-    }
     if !(state.is_changed() || config.is_changed() || page.is_changed() || search.is_changed()) {
         return;
     }
@@ -637,10 +605,15 @@ fn update_controls(
         .map(|edge| edge.key)
         .collect::<BTreeSet<_>>();
     let filtered = is_action_list_filtered(&state, &search);
-    let collapsed = if filtered {
-        &state.filtered_collapsed
-    } else {
-        &state.collapsed
+    let is_collapsed = |index: usize| {
+        if filtered {
+            state.filtered_collapsed.contains(&index)
+        } else {
+            settings
+                .ui
+                .collapsed_input_categories
+                .contains(settings.input_categories[index].name.trim())
+        }
     };
     let matches = |id: &str| {
         search.matches(&settings.input_slots[id].display_name)
@@ -656,11 +629,9 @@ fn update_controls(
         let mut highlight = highlights.get_mut(entity).expect("action highlight");
         highlight.selected = selected == Some(action.0.as_str());
     }
-    for (header, category, parent) in &layout.0 {
+    for (category, parent) in &layout.0 {
         let (_, mut node, mut visibility) =
             elements.get_mut(parent.parent()).expect("category node");
-        let mut highlight = highlights.get_mut(header).expect("category highlight");
-        highlight.selected = state.selected_category == Some(category.0);
         let visible = !filtered
             || settings.input_categories[category.0]
                 .actions
@@ -670,14 +641,10 @@ fn update_controls(
     }
     for (entity, group) in &layout.1 {
         let (_, mut node, mut visibility) = elements.get_mut(entity).expect("action group node");
-        show_node(&mut node, &mut visibility, !collapsed.contains(&group.0));
+        show_node(&mut node, &mut visibility, !is_collapsed(group.0));
     }
     for (category, mut indicator) in &mut indicators {
-        let symbol = if collapsed.contains(&category.0) {
-            "+"
-        } else {
-            "−"
-        };
+        let symbol = if is_collapsed(category.0) { "+" } else { "−" };
         if indicator.0 != symbol {
             indicator.0 = symbol.into();
         }
@@ -756,26 +723,26 @@ fn update_controls(
 
 fn add_binding_button_scene(font: Handle<Font>) -> impl Scene {
     bsn! {
-        @control_button("Add an input binding")
+        @list_button("Add an input binding")
         AddBinding
         Node { display: Display::None, width: px(38), height: px(34), border: {UiRect::all(px(1))} }
         Visibility::Hidden
         BorderColor::all(DIVIDER)
         on(begin_add)
-        Children [ @control_label(font, "+", 22.0) ]
+        Children [ @list_label(font, "+", 22.0) ]
     }
 }
 
 fn binding_row_scene(font: Handle<Font>, key: Key) -> impl Scene {
     let label = key_label(key);
     bsn! {
-        @control_button(label)
+        @list_button(label)
         BindingRow
         Node { height: px(34), padding: {UiRect::horizontal(px(10))}, border: {UiRect::all(px(1))} }
         BorderColor::all(DIVIDER)
         on(move |_: On<Activate>, mut state: ResMut<ControlsState>| {
             start_capture(&mut state, Some(key));
         })
-        Children [ @control_label(font, label, 15.0) ]
+        Children [ @list_label(font, label, 15.0) ]
     }
 }
