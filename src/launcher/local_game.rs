@@ -2,7 +2,9 @@ use std::f32::consts::FRAC_PI_2;
 
 use avian3d::prelude::{PhysicsPlugins, SpatialQuery, SpatialQueryFilter};
 use bevy::{
-    input::InputSystems,
+    ecs::message::MessageCursor,
+    input::{InputSystems, keyboard::KeyboardInput},
+    input_focus::InputFocusSystems,
     prelude::*,
     transform::TransformSystems,
     ui::IsDefaultUiCamera,
@@ -43,7 +45,8 @@ pub(super) enum LocalControl {
     #[default]
     Loading,
     Playing,
-    Menu,
+    PauseMenu,
+    GameMenu,
 }
 
 #[derive(Component)]
@@ -93,9 +96,10 @@ impl Plugin for LocalGamePlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    (refresh_character_bindings, sync_capture)
+                    (refresh_character_bindings, route_menu_input, sync_capture)
                         .chain()
                         .after(InputSystems)
+                        .before(InputFocusSystems::Dispatch)
                         .before(EnhancedInputSystems::Update),
                     sample_actions.after(EnhancedInputSystems::Apply),
                 )
@@ -276,24 +280,74 @@ fn spawn_character(
     *control = if window.focused {
         LocalControl::Playing
     } else {
-        LocalControl::Menu
+        LocalControl::PauseMenu
     };
+}
+
+fn route_menu_input(
+    mut control: ResMut<LocalControl>,
+    bindings: Res<LocalBindings>,
+    window: Single<(Entity, &Window), With<PrimaryWindow>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut keyboard: ResMut<Messages<KeyboardInput>>,
+    mut cursor: Local<MessageCursor<KeyboardInput>>,
+) {
+    if !matches!(*control, LocalControl::Playing | LocalControl::GameMenu) {
+        cursor.clear(&keyboard);
+        return;
+    }
+
+    let (entity, window) = *window;
+    // Don't dispatch the same press to the pause menu's Back handler.
+    let pause = keys.clear_just_pressed(KeyCode::Escape) || !window.focused;
+    let is_shortcut = |event: &KeyboardInput| {
+        event.window == entity
+            && event.state.is_pressed()
+            && bindings.game_menu.contains(&event.key_code.into())
+    };
+    let mut toggle = false;
+    if cursor.clone().read(&keyboard).any(is_shortcut) {
+        // Like the reserved secondary click, this shortcut takes precedence over widget input.
+        // In particular, Tab must not also move Bevy's UI focus.
+        let remaining: Vec<_> = cursor
+            .read(&keyboard)
+            .filter(|event| {
+                if is_shortcut(event) {
+                    toggle |= !event.repeat;
+                    false
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        keyboard.clear();
+        keyboard.write_batch(remaining);
+    }
+    cursor.clear(&keyboard);
+
+    if pause {
+        *control = LocalControl::PauseMenu;
+    } else if toggle
+        || bindings.game_menu.iter().any(|binding| {
+            matches!(*binding, Binding::MouseButton { button, .. } if mouse.just_pressed(button))
+        })
+    {
+        *control = if *control == LocalControl::Playing {
+            LocalControl::GameMenu
+        } else {
+            LocalControl::Playing
+        };
+    }
 }
 
 fn sync_capture(
     mut commands: Commands,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-    mut control: ResMut<LocalControl>,
+    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+    control: Res<LocalControl>,
     character: Option<Single<(Entity, &ContextActivity<LocalCharacter>)>>,
 ) {
-    let (window, cursor) = &mut *window;
-    // Consume the opening press so the pause menu does not also handle it this frame.
-    if *control == LocalControl::Playing
-        && (keys.clear_just_pressed(KeyCode::Escape) || !window.focused)
-    {
-        *control = LocalControl::Menu;
-    }
     let Some(character) = character else { return };
     let (entity, activity) = character.into_inner();
     let captured = *control == LocalControl::Playing;
@@ -302,7 +356,7 @@ fn sync_capture(
             .entity(entity)
             .insert(ContextActivity::<LocalCharacter>::new(captured));
     }
-    set_cursor(cursor, captured);
+    set_cursor(&mut cursor, captured);
 }
 
 fn set_cursor(cursor: &mut Mut<CursorOptions>, captured: bool) {

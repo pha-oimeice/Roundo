@@ -11,13 +11,11 @@ use bevy::{
 
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
-    BACKGROUND, DIVIDER, LauncherFont, MenuEmojiFont, OPTION_TITLE, OptionWindow, QUIT_EMOJI,
-    SIDEBAR, close_option_window, controls::ControlsCapture, cursor_motion::CursorMotion,
-    local_saves::return_to_launcher, menu_back_pressed, menu_emoji_scene, open_option_window,
-    primary_pointer_target_scene,
+    BACKGROUND, DIVIDER, LauncherFont, MENU_RAIL_WIDTH_PX, MenuEmojiFont, OPTION_TITLE,
+    OptionWindow, QUIT_EMOJI, SIDEBAR, close_option_window, controls::ControlsCapture,
+    cursor_motion::CursorMotion, local_saves::return_to_launcher, menu_back_pressed,
+    menu_emoji_scene, open_option_window, primary_pointer_target_scene, show_node,
 };
-
-pub(super) const SIDEBAR_WIDTH_PX: f32 = 80.0;
 
 pub(super) struct PauseMenuPlugin;
 
@@ -72,7 +70,7 @@ fn spawn_pause_menu(
             }
             Children [
                 Node {
-                    width: px(SIDEBAR_WIDTH_PX), flex_shrink: 0.0,
+                    width: px(MENU_RAIL_WIDTH_PX), flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column, row_gap: px(12),
                     align_items: AlignItems::Center,
                     padding: {UiRect::vertical(px(12))},
@@ -140,7 +138,7 @@ fn pause_button_scene(
 
 fn sync_pause_menu(
     control: Res<LocalControl>,
-    mut menu: Single<(&mut Node, &mut Visibility), (With<PauseMenu>, Without<OptionWindow>)>,
+    menu: Single<(&mut Node, &mut Visibility), (With<PauseMenu>, Without<OptionWindow>)>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     resume: Single<Entity, With<ResumeButton>>,
     mut focus: ResMut<InputFocus>,
@@ -149,19 +147,20 @@ fn sync_pause_menu(
     if !control.is_changed() {
         return;
     }
+    let (mut node, mut visibility) = menu.into_inner();
     match *control {
         LocalControl::Loading => {}
-        LocalControl::Menu => {
-            menu.0.display = Display::Flex;
-            *menu.1 = Visibility::Inherited;
+        LocalControl::PauseMenu => {
+            show_node(&mut node, &mut visibility, true);
             focus.set(*resume, FocusCause::Auto);
             cursor.slide_to(*resume);
         }
-        LocalControl::Playing => {
-            menu.0.display = Display::None;
-            *menu.1 = Visibility::Hidden;
-            close_option_window(option);
-            focus.clear();
+        LocalControl::Playing | LocalControl::GameMenu => {
+            if node.display != Display::None {
+                show_node(&mut node, &mut visibility, false);
+                close_option_window(option);
+                focus.clear();
+            }
         }
     }
 }
@@ -187,7 +186,7 @@ fn resume_game(
     mut focus: ResMut<InputFocus>,
     mut cursor: ResMut<CursorMotion>,
 ) {
-    if *control == LocalControl::Menu {
+    if *control == LocalControl::PauseMenu {
         cursor.recenter();
         *control = LocalControl::Playing;
         focus.clear();
@@ -204,7 +203,7 @@ fn back_from_pause_menu(
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::Menu {
+    if *control != LocalControl::PauseMenu {
         return;
     }
     if option.0.display != Display::None {

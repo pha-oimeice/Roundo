@@ -49,6 +49,7 @@ mod cursor_motion;
 mod cursor_trail;
 mod directory;
 mod form;
+mod game_menu;
 mod general;
 mod graphics;
 mod highlight;
@@ -72,6 +73,7 @@ impl Plugin for LauncherUiPlugin {
             controls::ControlsPlugin,
             cursor_motion::CursorMotionPlugin,
             cursor_trail::CursorTrailPlugin,
+            game_menu::GameMenuPlugin,
             general::GeneralPlugin,
             graphics::GraphicsPlugin,
             local_saves::LocalSavesPlugin,
@@ -130,6 +132,7 @@ struct QuitDialog(Entity);
 const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
 const SIDEBAR: Color = Color::srgb_u8(24, 32, 43);
 const DIVIDER: Color = Color::srgb_u8(58, 72, 89);
+const MENU_RAIL_WIDTH_PX: f32 = 80.0;
 const OPTION_TITLE: &str = "Option";
 const QUIT_EMOJI: &str = "🚪";
 
@@ -837,10 +840,10 @@ fn open_option_window(
             option.0.flex_direction = FlexDirection::Row;
             option.0.right = Val::Auto;
         }
-        LocalScreen::Game if *control == LocalControl::Menu => {
+        LocalScreen::Game if *control == LocalControl::PauseMenu => {
             // Move the same window beside the pause rail without changing its layout size.
             option.0.flex_direction = FlexDirection::RowReverse;
-            option.0.right = px(pause_menu::SIDEBAR_WIDTH_PX);
+            option.0.right = px(MENU_RAIL_WIDTH_PX);
         }
         LocalScreen::Game => return,
     }

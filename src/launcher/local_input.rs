@@ -17,6 +17,7 @@ pub(super) enum Function {
     Jump,
     Look,
     DetachedDown,
+    GameMenu,
 }
 
 impl Function {
@@ -29,6 +30,7 @@ impl Function {
             MOVE_UP_FUNCTION => Ok(Self::Jump),
             LOOK_FUNCTION => Ok(Self::Look),
             MOVE_DOWN_FUNCTION => Ok(Self::DetachedDown),
+            "roundo.game-menu" => Ok(Self::GameMenu),
             _ => Err(format!("Unknown local input function `{name}`")),
         }
     }
@@ -42,6 +44,7 @@ impl Function {
             Self::Jump => "Jump",
             Self::Look => "Look",
             Self::DetachedDown => "Descend (detached camera only)",
+            Self::GameMenu => "Game Menu",
         }
     }
 }
@@ -49,6 +52,7 @@ impl Function {
 #[derive(Resource)]
 pub(super) struct LocalBindings {
     actions: BTreeMap<Function, Vec<Binding>>,
+    pub(super) game_menu: Vec<Binding>,
 }
 
 impl LocalBindings {
@@ -100,7 +104,9 @@ impl LocalBindings {
                 }
             }
         }
-        Ok(Self { actions })
+        // The menu shortcut remains active while the character context is disabled.
+        let game_menu = actions.remove(&Function::GameMenu).unwrap_or_default();
+        Ok(Self { actions, game_menu })
     }
 
     pub(super) fn attach(&self, commands: &mut Commands, character: Entity) {
@@ -198,7 +204,9 @@ pub(super) fn sample_actions(
                 Function::Forward => movement.z += strength,
                 Function::Backward => movement.z -= strength,
                 Function::Jump => jump = **action,
-                Function::Look | Function::DetachedDown => unreachable!("not a digital action"),
+                Function::Look | Function::DetachedDown | Function::GameMenu => {
+                    unreachable!("not a character digital action")
+                }
             }
         }
         // Ignore mouse movement sampled while transitioning from menu to capture.

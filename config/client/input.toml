@@ -28,6 +28,10 @@ functions = ["roundo.move-backward"]
 display_name = "Look"
 functions = ["roundo.look"]
 
+[input_slots.game-menu]
+display_name = "Game Menu"
+functions = ["roundo.game-menu"]
+
 # Each action (input slot ID) must occur exactly once across these groups.
 [[input_categories]]
 name = "Movement"
@@ -36,6 +40,14 @@ actions = ["roundo.move-forward", "roundo.move-backward", "roundo.move-left", "r
 [[input_categories]]
 name = "View"
 actions = ["look"]
+
+[[input_categories]]
+name = "Interface"
+actions = ["game-menu"]
+
+[[input_bindings]]
+slot = "game-menu"
+key = "tab"
 
 [[input_bindings]]
 slot = "look"
