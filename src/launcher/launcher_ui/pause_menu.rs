@@ -12,8 +12,9 @@ use bevy::{
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
     BACKGROUND, DIVIDER, LauncherFont, MenuEmojiFont, OPTION_TITLE, OptionWindow, QUIT_EMOJI,
-    SIDEBAR, close_option_window, controls::ControlsCapture, local_saves::return_to_launcher,
-    menu_back_pressed, menu_emoji_scene, open_option_window, primary_pointer_target_scene,
+    SIDEBAR, close_option_window, controls::ControlsCapture, cursor_motion::CursorMotion,
+    local_saves::return_to_launcher, menu_back_pressed, menu_emoji_scene, open_option_window,
+    primary_pointer_target_scene,
 };
 
 pub(super) const SIDEBAR_WIDTH_PX: f32 = 80.0;
@@ -26,7 +27,7 @@ impl Plugin for PauseMenuPlugin {
             .add_systems(
                 Update,
                 (
-                    back_from_pause_option
+                    back_from_pause_menu
                         .after(ControlsCapture)
                         .before(sync_pause_menu),
                     sync_pause_menu,
@@ -143,6 +144,7 @@ fn sync_pause_menu(
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     resume: Single<Entity, With<ResumeButton>>,
     mut focus: ResMut<InputFocus>,
+    mut cursor: ResMut<CursorMotion>,
 ) {
     if !control.is_changed() {
         return;
@@ -153,6 +155,7 @@ fn sync_pause_menu(
             menu.0.display = Display::Flex;
             *menu.1 = Visibility::Inherited;
             focus.set(*resume, FocusCause::Auto);
+            cursor.slide_to(*resume);
         }
         LocalControl::Playing => {
             menu.0.display = Display::None;
@@ -178,26 +181,38 @@ fn update_button_hover(
     }
 }
 
-fn resume_game(_: On<Activate>, mut control: ResMut<LocalControl>, mut focus: ResMut<InputFocus>) {
+fn resume_game(
+    _: On<Activate>,
+    mut control: ResMut<LocalControl>,
+    mut focus: ResMut<InputFocus>,
+    mut cursor: ResMut<CursorMotion>,
+) {
     if *control == LocalControl::Menu {
+        cursor.recenter();
         *control = LocalControl::Playing;
         focus.clear();
     }
 }
 
-fn back_from_pause_option(
+fn back_from_pause_menu(
     control: Res<LocalControl>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     option_button: Single<Entity, With<OptionButton>>,
+    resume: Single<Entity, With<ResumeButton>>,
     mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
-    if *control == LocalControl::Menu
-        && option.0.display != Display::None
-        && menu_back_pressed(&keys, &mouse)
-    {
-        close_option_window(option);
-        focus.set(*option_button, FocusCause::Auto);
+    if *control != LocalControl::Menu {
+        return;
+    }
+    if option.0.display != Display::None {
+        if menu_back_pressed(&keys, &mouse) {
+            close_option_window(option);
+            focus.set(*option_button, FocusCause::Auto);
+        }
+    } else if keys.just_pressed(KeyCode::Escape) {
+        commands.trigger(Activate { entity: *resume });
     }
 }

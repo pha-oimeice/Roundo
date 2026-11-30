@@ -282,14 +282,15 @@ fn spawn_character(
 
 fn sync_capture(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut control: ResMut<LocalControl>,
     character: Option<Single<(Entity, &ContextActivity<LocalCharacter>)>>,
 ) {
     let (window, cursor) = &mut *window;
-    // Escape is reserved by the host in the existing input schema.
-    if *control == LocalControl::Playing && (!window.focused || keys.just_pressed(KeyCode::Escape))
+    // Consume the opening press so the pause menu does not also handle it this frame.
+    if *control == LocalControl::Playing
+        && (keys.clear_just_pressed(KeyCode::Escape) || !window.focused)
     {
         *control = LocalControl::Menu;
     }

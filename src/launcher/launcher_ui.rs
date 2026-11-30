@@ -45,6 +45,8 @@ use super::{
 };
 
 mod controls;
+mod cursor_motion;
+mod cursor_trail;
 mod directory;
 mod form;
 mod general;
@@ -68,6 +70,8 @@ impl Plugin for LauncherUiPlugin {
         app.add_plugins((
             FeathersPlugins,
             controls::ControlsPlugin,
+            cursor_motion::CursorMotionPlugin,
+            cursor_trail::CursorTrailPlugin,
             general::GeneralPlugin,
             graphics::GraphicsPlugin,
             local_saves::LocalSavesPlugin,
