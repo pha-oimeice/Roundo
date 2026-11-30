@@ -9,6 +9,8 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
 use bevy_enhanced_input::prelude::*;
+use roundo_contracts::PlayerId;
+use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
     AabbDimensions, ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, EnvironmentSample,
     GazeAction, GazeOrientation, GroundLocomotion, KinematicVelocity, MovementAction,
@@ -20,6 +22,7 @@ use roundo_local_coordinate::{
     PhysicsDemandBudget, PhysicsDemandId, PhysicsDemandRegion, PhysicsRegionReadiness,
     SuperflatGenerator, VoxelEditBudget, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
+use roundo_player::{PlayerKey, PlayerRegistry, find_or_create_player};
 use roundo_rendering::DebugCamera;
 
 use super::{
@@ -46,6 +49,9 @@ pub(super) enum LocalControl {
     PauseMenu,
     GameMenu,
 }
+
+#[derive(Resource)]
+pub(super) struct LocalPlayer(pub(super) PlayerId);
 
 #[derive(Component)]
 struct LocalView;
@@ -84,13 +90,20 @@ impl Plugin for LocalGamePlugin {
             .add_plugins((
                 PhysicsPlugins::default(),
                 CreatureMotionPlugin,
+                ControllerLifecyclePlugin,
                 LocalCoordinateServerPlugin::default(),
                 WorldInteractionPlugin::new(WorldInteractionRuntimeBudgets::new(edits, physics)),
                 EnhancedInputPlugin,
             ))
             .add_input_context::<LocalCharacter>()
-            .add_systems(OnEnter(LocalScreen::Game), start_local_terrain)
-            .add_systems(OnExit(LocalScreen::Game), stop_local_game)
+            .add_systems(
+                OnEnter(LocalScreen::Game),
+                (start_local_player, start_local_terrain),
+            )
+            .add_systems(
+                OnExit(LocalScreen::Game),
+                (stop_local_player, stop_local_game),
+            )
             .add_systems(
                 PreUpdate,
                 (
@@ -122,6 +135,28 @@ impl Plugin for LocalGamePlugin {
                     .run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
             )
             .add_systems(PostUpdate, sync_view.before(TransformSystems::Propagate));
+    }
+}
+
+fn start_local_player(world: &mut World) {
+    let window = world
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(world)
+        .expect("local play has a primary window");
+    // This trusted input endpoint identifies a temporary local Player, not a save or account.
+    let key = PlayerKey::new(format!("roundo.launcher.local/{}", window.to_bits()))
+        .expect("non-empty local player key");
+    let player = find_or_create_player(world, key);
+    world.insert_resource(LocalPlayer(player));
+}
+
+fn stop_local_player(world: &mut World) {
+    let player = world
+        .remove_resource::<LocalPlayer>()
+        .expect("active local player");
+    if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.0) {
+        // The Controller lifecycle observer removes the registry entry and releases any controls.
+        world.despawn(entity);
     }
 }
 

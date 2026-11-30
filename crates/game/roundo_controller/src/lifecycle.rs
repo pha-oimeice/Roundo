@@ -292,10 +292,7 @@ struct ControllerStructure<'w, 's> {
 }
 impl ControllerStructure<'_, '_> {
     fn target_entity(&self, target: ControllerTarget) -> Option<Entity> {
-        match target {
-            ControllerTarget::Factory(body) => self.instances.resolve_body(body).ok(),
-            ControllerTarget::Compatibility(entity) => Some(entity),
-        }
+        target.resolve(|body| self.instances.resolve_body(body).ok())
     }
     fn register(
         &mut self,

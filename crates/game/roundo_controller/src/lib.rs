@@ -4,12 +4,13 @@
 //! crate owns the controller-ID index and current-control truth; Players retain
 //! the separate Controller Access truth in `roundo_player`.
 
+mod access;
 pub mod authority_gate;
 mod lifecycle;
+pub use access::ControllableIntentBodies;
 pub use lifecycle::{
     ControllerCommitScope, ControllerLifecycleCompletion, ControllerLifecycleError,
-    ControllerLifecycleManagement, ControllerLifecycleRequestId,
-    commit_scoped_controller_request,
+    ControllerLifecycleManagement, ControllerLifecycleRequestId, commit_scoped_controller_request,
 };
 
 use bevy::prelude::{
@@ -178,12 +179,12 @@ enum ControllerTarget {
     Compatibility(Entity),
 }
 
-fn resolve_target(world: &World, target: ControllerTarget) -> Option<Entity> {
-    match target {
-        ControllerTarget::Factory(handle) => {
-            ConceptBodyFactory::resolve_entity(world, handle).ok()
+impl ControllerTarget {
+    fn resolve(self, factory: impl FnOnce(ConceptBodyHandle) -> Option<Entity>) -> Option<Entity> {
+        match self {
+            Self::Factory(handle) => factory(handle),
+            Self::Compatibility(entity) => Some(entity),
         }
-        ControllerTarget::Compatibility(entity) => Some(entity),
     }
 }
 
@@ -201,7 +202,8 @@ impl Controller {
     }
 
     fn resolve_intent_body(&self, world: &World) -> Option<Entity> {
-        resolve_target(world, self.target)
+        self.target
+            .resolve(|handle| ConceptBodyFactory::resolve_entity(world, handle).ok())
     }
 
     pub const fn domain(&self) -> IntentDomain {

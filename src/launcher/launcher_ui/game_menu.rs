@@ -11,11 +11,13 @@ use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
     BACKGROUND, DIVIDER, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
     cursor_motion::CursorMotion,
-    launcher_frame_layout_scene, launcher_label_with_font, menu_emoji_scene,
+    launcher_label_with_font, menu_emoji_scene,
     menu_navigation::MenuBack,
     menu_rail::{self, RailSide},
     show_node,
 };
+
+mod profile;
 
 const ICON_COLOR: Color = Color::srgb_u8(227, 234, 242);
 
@@ -26,7 +28,11 @@ impl Plugin for GameMenuPlugin {
         app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
             .add_systems(
                 Update,
-                (back_from_game_menu, sync_game_menu)
+                (
+                    back_from_game_menu,
+                    sync_game_menu,
+                    profile::sync_intent_bodies,
+                )
                     .chain()
                     .run_if(in_state(LocalScreen::Game)),
             );
@@ -34,7 +40,15 @@ impl Plugin for GameMenuPlugin {
 }
 
 #[derive(Clone, Component, Default)]
-struct GameMenu;
+struct GameMenu {
+    open_page: Option<OpenPage>,
+}
+
+#[derive(Clone, Copy)]
+struct OpenPage {
+    opener: Entity,
+    page: Entity,
+}
 
 #[derive(Clone, Component, Default)]
 struct ProfileButton;
@@ -45,22 +59,9 @@ struct PageButton(Entity);
 #[derive(Clone, Component, Default)]
 struct GameMenuPage;
 
-#[derive(Clone, Component, Default)]
-struct GameMenuPanel(Option<Entity>);
-
 fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<MenuEmojiFont>) {
-    let profile = page_scene(
-        font.0.clone(),
-        emoji.0.clone(),
-        "Profile",
-        "Character information is not connected yet.",
-    );
-    let inventory = page_scene(
-        font.0.clone(),
-        emoji.0.clone(),
-        "Inventory",
-        "Access rights are not connected yet.",
-    );
+    let profile = profile::page_scene(font.0.clone());
+    let inventory = inventory_page_scene(font.0.clone(), emoji.0.clone());
     let font = font.0.clone();
     let side = RailSide::Left;
     commands
@@ -82,23 +83,11 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
                     on(open_page)
                 ]
                 --
-                GameMenuPanel
-                Visibility::Hidden
-                Pickable::IGNORE
-                Node { display: Display::None, flex_grow: 1.0, min_width: px(0), padding: {UiRect::all(px(24))} }
-                Children [
-                    @launcher_frame_layout_scene()
-                    Node { padding: UiRect::ZERO, column_gap: px(0), border: {UiRect::all(px(1))} }
-                    BackgroundColor(BACKGROUND)
-                    BorderColor::all(DIVIDER)
-                    Children [
-                        #ProfilePage
-                        @{profile}
-                        --
-                        #InventoryPage
-                        @{inventory}
-                    ]
-                ]
+                #ProfilePage
+                @{profile}
+                --
+                #InventoryPage
+                @{inventory}
             ]
         })
         .insert(DespawnOnExit(LocalScreen::Game));
@@ -141,16 +130,20 @@ fn inventory_icon_scene() -> impl Scene {
     }
 }
 
-fn page_scene(
-    font: Handle<Font>,
-    emoji: Handle<Font>,
-    title: &'static str,
-    empty: &'static str,
-) -> impl Scene {
+fn page_root_scene() -> impl Scene {
     bsn! {
         GameMenuPage
         Visibility::Hidden
-        Node { display: Display::None, flex_grow: 1.0, min_width: px(0), min_height: px(0) }
+        Node { display: Display::None, min_width: px(0), min_height: px(0) }
+    }
+}
+
+fn inventory_page_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
+    bsn! {
+        @page_root_scene()
+        Node { flex_grow: 1.0, margin: {UiRect::all(px(24))}, border: {UiRect::all(px(1))} }
+        BackgroundColor(BACKGROUND)
+        BorderColor::all(DIVIDER)
         Children [
             Node {
                 width: percent(37), min_width: px(0), flex_shrink: 0.0,
@@ -165,9 +158,9 @@ fn page_scene(
                     flex_basis: px(0), min_height: px(0), row_gap: px(8),
                 }
                 Children [
-                    @launcher_label_with_font(font.clone(), title, 20.0)
+                    @launcher_label_with_font(font.clone(), "Inventory", 20.0)
                     --
-                    @launcher_label_with_font(font.clone(), empty, 16.0)
+                    @launcher_label_with_font(font.clone(), "Access rights are not connected yet.", 16.0)
                     ThemeTextColor(tokens::TEXT_DIM)
                     --
                     Node { flex_grow: 1.0 }
@@ -238,7 +231,7 @@ fn open_page(
     event: On<Activate>,
     control: Res<LocalControl>,
     buttons: Query<&PageButton>,
-    panel: Single<(&mut Node, &mut Visibility, &mut GameMenuPanel), Without<GameMenuPage>>,
+    mut menu: Single<&mut GameMenu>,
     mut pages: Query<(Entity, &mut Node, &mut Visibility), With<GameMenuPage>>,
 ) {
     if *control != LocalControl::GameMenu {
@@ -249,24 +242,26 @@ fn open_page(
     for (entity, mut node, mut visibility) in &mut pages {
         show_node(&mut node, &mut visibility, entity == page);
     }
-    let (mut node, mut visibility, mut panel) = panel.into_inner();
-    panel.0 = Some(event.entity);
-    show_node(&mut node, &mut visibility, true);
+    menu.open_page = Some(OpenPage {
+        opener: event.entity,
+        page,
+    });
 }
 
 fn back_from_game_menu(
     back: Res<MenuBack>,
     mut control: ResMut<LocalControl>,
-    panel: Single<(&mut Node, &mut Visibility, &mut GameMenuPanel)>,
+    mut menu: Single<&mut GameMenu>,
+    mut pages: Query<(&mut Node, &mut Visibility), With<GameMenuPage>>,
     mut focus: ResMut<InputFocus>,
 ) {
     if !back.0 || *control != LocalControl::GameMenu {
         return;
     }
-    let (mut node, mut visibility, mut panel) = panel.into_inner();
-    if let Some(opener) = panel.0.take() {
+    if let Some(open) = menu.open_page.take() {
+        let (mut node, mut visibility) = pages.get_mut(open.page).expect("open game menu page");
         show_node(&mut node, &mut visibility, false);
-        focus.set(opener, FocusCause::Auto);
+        focus.set(open.opener, FocusCause::Auto);
     } else {
         *control = LocalControl::Playing;
     }
