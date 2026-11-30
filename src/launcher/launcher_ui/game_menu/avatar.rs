@@ -16,13 +16,13 @@ use crate::launcher::{
 };
 
 #[derive(Clone, Component, Default)]
-pub(super) struct ProfileRows;
+pub(super) struct AvatarRows;
 
 #[derive(Clone, Component, Default)]
-pub(super) struct ProfilePage;
+pub(super) struct AvatarPage;
 
 #[derive(Default)]
-pub(super) struct ProfileRowsCache {
+pub(super) struct AvatarRowsCache {
     container: Option<Entity>,
     entries: Vec<(IntentBodyId, Entity, String)>,
 }
@@ -30,7 +30,7 @@ pub(super) struct ProfileRowsCache {
 pub(super) fn page_scene(font: Handle<Font>) -> impl Scene {
     bsn! {
         @page_root_scene()
-        ProfilePage
+        AvatarPage
         Node {
             width: percent(30), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column, row_gap: px(12),
@@ -44,7 +44,7 @@ pub(super) fn page_scene(font: Handle<Font>) -> impl Scene {
             @content_header_divider_scene()
             --
             @launcher_scroll_area_scene(bsn_list! {
-                ProfileRows
+                AvatarRows
                 Node { flex_direction: FlexDirection::Column, row_gap: px(6), flex_shrink: 0.0 }
             })
         ]
@@ -56,15 +56,15 @@ pub(super) fn sync_intent_bodies(
     player: Res<LocalPlayer>,
     access: ControllableIntentBodies,
     menu: Single<&GameMenu>,
-    profile: Single<Entity, With<ProfilePage>>,
-    rows: Single<Entity, With<ProfileRows>>,
+    avatar: Single<Entity, With<AvatarPage>>,
+    rows: Single<Entity, With<AvatarRows>>,
     bodies: Query<(&IntentBodyId, Option<&Name>)>,
     font: Res<LauncherFont>,
-    mut cache: Local<ProfileRowsCache>,
+    mut cache: Local<AvatarRowsCache>,
     mut commands: Commands,
 ) {
     if *control != LocalControl::GameMenu
-        || !menu.open_page.is_some_and(|open| open.page == *profile)
+        || !menu.open_page.is_some_and(|open| open.page == *avatar)
     {
         return;
     }

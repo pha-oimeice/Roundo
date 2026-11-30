@@ -17,7 +17,7 @@ use super::{
     show_node,
 };
 
-mod profile;
+mod avatar;
 
 const ICON_COLOR: Color = Color::srgb_u8(227, 234, 242);
 
@@ -31,7 +31,7 @@ impl Plugin for GameMenuPlugin {
                 (
                     back_from_game_menu,
                     sync_game_menu,
-                    profile::sync_intent_bodies,
+                    avatar::sync_intent_bodies,
                 )
                     .chain()
                     .run_if(in_state(LocalScreen::Game)),
@@ -51,7 +51,7 @@ struct OpenPage {
 }
 
 #[derive(Clone, Component, Default)]
-struct ProfileButton;
+struct AvatarButton;
 
 #[derive(Component, FromTemplate)]
 struct PageButton(Entity);
@@ -60,7 +60,7 @@ struct PageButton(Entity);
 struct GameMenuPage;
 
 fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<MenuEmojiFont>) {
-    let profile = profile::page_scene(font.0.clone());
+    let avatar = avatar::page_scene(font.0.clone());
     let inventory = inventory_page_scene(font.0.clone(), emoji.0.clone());
     let font = font.0.clone();
     let side = RailSide::Left;
@@ -73,9 +73,9 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
                 @menu_rail::rail_scene(side)
                 ZIndex(1)
                 Children [
-                    @menu_rail::button_scene(side, font.clone(), "Profile", profile_icon_scene())
-                    ProfileButton
-                    PageButton(#ProfilePage)
+                    @menu_rail::button_scene(side, font.clone(), "Avatar", avatar_icon_scene())
+                    AvatarButton
+                    PageButton(#AvatarPage)
                     on(open_page)
                     --
                     @menu_rail::button_scene(side, font, "Inventory", inventory_icon_scene())
@@ -83,8 +83,8 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
                     on(open_page)
                 ]
                 --
-                #ProfilePage
-                @{profile}
+                #AvatarPage
+                @{avatar}
                 --
                 #InventoryPage
                 @{inventory}
@@ -93,7 +93,7 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
         .insert(DespawnOnExit(LocalScreen::Game));
 }
 
-fn profile_icon_scene() -> impl Scene {
+fn avatar_icon_scene() -> impl Scene {
     bsn! {
         Pickable::IGNORE
         Node { width: px(24), height: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, row_gap: px(2) }
@@ -270,7 +270,7 @@ fn back_from_game_menu(
 fn sync_game_menu(
     control: Res<LocalControl>,
     menu: Single<(&mut Node, &mut Visibility), With<GameMenu>>,
-    profile: Single<Entity, With<ProfileButton>>,
+    avatar: Single<Entity, With<AvatarButton>>,
     mut focus: ResMut<InputFocus>,
     mut cursor: ResMut<CursorMotion>,
 ) {
@@ -281,8 +281,8 @@ fn sync_game_menu(
     }
     show_node(&mut node, &mut visibility, show);
     if show {
-        focus.set(*profile, FocusCause::Auto);
-        cursor.slide_to(*profile);
+        focus.set(*avatar, FocusCause::Auto);
+        cursor.slide_to(*avatar);
     } else {
         focus.clear();
         cursor.recenter();
