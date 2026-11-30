@@ -5,7 +5,6 @@ use bevy::{
     camera::visibility::VisibilitySystems,
     ecs::{
         component::Mutable,
-        message::MessageCursor,
         template::{EntityTemplate, FromTemplate, OptionTemplate},
     },
     feathers::{
@@ -24,9 +23,8 @@ use bevy::{
         tab_navigation::{TabGroup, TabIndex},
     },
     picking::{
-        PickingSystems,
         events::{PointerClick, PointerDragEnd, PointerPress, PointerRelease},
-        pointer::{PointerAction, PointerButton, PointerId, PointerInput},
+        pointer::PointerButton,
     },
     prelude::*,
     scene::{Scene, SceneList},
@@ -54,6 +52,8 @@ mod general;
 mod graphics;
 mod highlight;
 mod local_saves;
+mod menu_navigation;
+mod menu_rail;
 mod pause_menu;
 mod remote_servers;
 mod search;
@@ -77,22 +77,14 @@ impl Plugin for LauncherUiPlugin {
             general::GeneralPlugin,
             graphics::GraphicsPlugin,
             local_saves::LocalSavesPlugin,
+            menu_navigation::MenuNavigationPlugin,
+            menu_rail::MenuRailPlugin,
             pause_menu::PauseMenuPlugin,
             remote_servers::RemoteDirectoryPlugin,
         ))
         .insert_resource(UiTheme(create_dark_theme()))
         .add_observer(highlight::preserve_button_cursor)
         .add_systems(PostStartup, spawn_launcher_main_menu)
-        .add_systems(
-            First,
-            reserve_secondary_click.in_set(PickingSystems::PostInput),
-        )
-        .add_systems(
-            Update,
-            back_from_launcher_panel
-                .after(controls::ControlsCapture)
-                .run_if(in_state(LocalScreen::Launcher)),
-        )
         .add_systems(OnExit(LocalScreen::Game), close_option_window)
         .add_systems(
             PostUpdate,
@@ -132,7 +124,6 @@ struct QuitDialog(Entity);
 const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
 const SIDEBAR: Color = Color::srgb_u8(24, 32, 43);
 const DIVIDER: Color = Color::srgb_u8(58, 72, 89);
-const MENU_RAIL_WIDTH_PX: f32 = 80.0;
 const OPTION_TITLE: &str = "Option";
 const QUIT_EMOJI: &str = "🚪";
 
@@ -734,39 +725,8 @@ fn quit_confirmation_dialog_scene(
     }
 }
 
-fn reserve_secondary_click(
-    mut pointer_inputs: ResMut<Messages<PointerInput>>,
-    mut cursor: Local<MessageCursor<PointerInput>>,
-) {
-    let is_mouse_secondary = |input: &PointerInput| {
-        input.pointer_id == PointerId::Mouse
-            && matches!(
-                input.action,
-                PointerAction::Press(PointerButton::Secondary)
-                    | PointerAction::Release(PointerButton::Secondary)
-            )
-    };
-    let mut scan = cursor.clone();
-    if scan.read(&pointer_inputs).any(is_mouse_secondary) {
-        // Leave raw mouse input for Back and rebinding. Requeue only new picking input.
-        let inputs: Vec<_> = cursor
-            .read(&pointer_inputs)
-            .filter(|input| !is_mouse_secondary(input))
-            .cloned()
-            .collect();
-        pointer_inputs.clear();
-        pointer_inputs.write_batch(inputs);
-    }
-    cursor.clear(&pointer_inputs);
-}
-
-fn menu_back_pressed(keys: &ButtonInput<KeyCode>, mouse: &ButtonInput<MouseButton>) -> bool {
-    keys.just_pressed(KeyCode::Escape) || mouse.just_pressed(MouseButton::Right)
-}
-
 fn back_from_launcher_panel(
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    back: Res<menu_navigation::MenuBack>,
     dialog: Option<Single<Entity, With<QuitDialog>>>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     mut start: Single<
@@ -778,7 +738,7 @@ fn back_from_launcher_panel(
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
-    if !menu_back_pressed(&keys, &mouse) {
+    if !back.0 {
         return;
     }
     if let Some(dialog) = dialog {
@@ -843,7 +803,7 @@ fn open_option_window(
         LocalScreen::Game if *control == LocalControl::PauseMenu => {
             // Move the same window beside the pause rail without changing its layout size.
             option.0.flex_direction = FlexDirection::RowReverse;
-            option.0.right = px(MENU_RAIL_WIDTH_PX);
+            option.0.right = px(menu_rail::WIDTH_PX);
         }
         LocalScreen::Game => return,
     }

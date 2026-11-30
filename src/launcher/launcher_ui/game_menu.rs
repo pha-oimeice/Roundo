@@ -1,22 +1,20 @@
 use bevy::{
-    ecs::template::EntityTemplate,
-    feathers::{
-        controls::FeathersTextInputContainer, focus::FocusIndicator, theme::ThemeTextColor, tokens,
-    },
-    input_focus::{FocusCause, InputFocus, tab_navigation::TabGroup},
-    picking::cursor::EntityCursor,
+    ecs::template::FromTemplate,
+    feathers::{controls::FeathersTextInputContainer, theme::ThemeTextColor, tokens},
+    input_focus::{FocusCause, InputFocus},
     prelude::*,
     scene::Scene,
-    ui_widgets::{ControlOrientation, SelectedTab, Tab, TabList},
-    window::SystemCursorIcon,
+    ui_widgets::Activate,
 };
 
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
-    BACKGROUND, DIVIDER, LauncherFont, LauncherTabBody, MENU_RAIL_WIDTH_PX, MenuEmojiFont, SIDEBAR,
-    content_header_divider_scene, cursor_motion::CursorMotion, highlight::Highlight,
-    launcher_frame_layout_scene, launcher_label_with_font, launcher_root_layout_scene,
-    launcher_tab_list_scene, menu_emoji_scene, show_node,
+    BACKGROUND, DIVIDER, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
+    cursor_motion::CursorMotion,
+    launcher_frame_layout_scene, launcher_label_with_font, menu_emoji_scene,
+    menu_navigation::MenuBack,
+    menu_rail::{self, RailSide},
+    show_node,
 };
 
 const ICON_COLOR: Color = Color::srgb_u8(227, 234, 242);
@@ -26,7 +24,12 @@ pub(super) struct GameMenuPlugin;
 impl Plugin for GameMenuPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
-            .add_systems(Update, sync_game_menu.run_if(in_state(LocalScreen::Game)));
+            .add_systems(
+                Update,
+                (back_from_game_menu, sync_game_menu)
+                    .chain()
+                    .run_if(in_state(LocalScreen::Game)),
+            );
     }
 }
 
@@ -34,7 +37,16 @@ impl Plugin for GameMenuPlugin {
 struct GameMenu;
 
 #[derive(Clone, Component, Default)]
-struct GameMenuRail;
+struct ProfileButton;
+
+#[derive(Component, FromTemplate)]
+struct PageButton(Entity);
+
+#[derive(Clone, Component, Default)]
+struct GameMenuPage;
+
+#[derive(Clone, Component, Default)]
+struct GameMenuPanel(Option<Entity>);
 
 fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<MenuEmojiFont>) {
     let profile = page_scene(
@@ -49,68 +61,47 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
         "Inventory",
         "Access rights are not connected yet.",
     );
+    let font = font.0.clone();
+    let side = RailSide::Left;
     commands
         .spawn_scene(bsn! {
-            @launcher_root_layout_scene()
+            @menu_rail::overlay_scene(side)
             GameMenu
-            GlobalZIndex(2)
-            TabGroup
-            Visibility::Hidden
-            Pickable::IGNORE
-            Node { display: Display::None, position_type: PositionType::Absolute, top: px(0), left: px(0) }
             Children [
-                @launcher_frame_layout_scene()
-                Node { padding: UiRect::ZERO, column_gap: px(0), border: {UiRect::all(px(1))} }
-                BackgroundColor(BACKGROUND)
-                BorderColor::all(DIVIDER)
+                // The rail stacks above the page so its hover labels stay visible.
+                @menu_rail::rail_scene(side)
+                ZIndex(1)
                 Children [
-                    @launcher_tab_list_scene(#ProfileTab)
-                    GameMenuRail
-                    TabList { orientation: ControlOrientation::Vertical }
-                    Node {
-                        width: px(MENU_RAIL_WIDTH_PX), flex_shrink: 0.0,
-                        flex_direction: FlexDirection::Column, row_gap: px(12),
-                        align_items: AlignItems::Center, padding: {UiRect::vertical(px(12))},
-                        border: {UiRect::right(px(1))},
-                    }
-                    BackgroundColor(SIDEBAR)
+                    @menu_rail::button_scene(side, font.clone(), "Profile", profile_icon_scene())
+                    ProfileButton
+                    PageButton(#ProfilePage)
+                    on(open_page)
+                    --
+                    @menu_rail::button_scene(side, font, "Inventory", inventory_icon_scene())
+                    PageButton(#InventoryPage)
+                    on(open_page)
+                ]
+                --
+                GameMenuPanel
+                Visibility::Hidden
+                Pickable::IGNORE
+                Node { display: Display::None, flex_grow: 1.0, min_width: px(0), padding: {UiRect::all(px(24))} }
+                Children [
+                    @launcher_frame_layout_scene()
+                    Node { padding: UiRect::ZERO, column_gap: px(0), border: {UiRect::all(px(1))} }
+                    BackgroundColor(BACKGROUND)
                     BorderColor::all(DIVIDER)
                     Children [
-                        #ProfileTab
-                        @menu_tab_scene("Profile", #ProfilePage, profile_icon_scene())
+                        #ProfilePage
+                        @{profile}
                         --
-                        @menu_tab_scene("Inventory", #InventoryPage, inventory_icon_scene())
+                        #InventoryPage
+                        @{inventory}
                     ]
-                    --
-                    #ProfilePage
-                    @{profile}
-                    --
-                    #InventoryPage
-                    @{inventory}
-                    Node { display: Display::None }
-                    Visibility::Hidden
                 ]
             ]
         })
         .insert(DespawnOnExit(LocalScreen::Game));
-}
-
-fn menu_tab_scene(title: &'static str, page: EntityTemplate, icon: impl Scene) -> impl Scene {
-    bsn! {
-        Tab
-        LauncherTabBody(page)
-        AccessibleLabel(title)
-        FocusIndicator
-        Highlight { idle: BACKGROUND }
-        EntityCursor::System(SystemCursorIcon::Pointer)
-        Node {
-            width: px(54), height: px(54), flex_shrink: 0.0,
-            align_items: AlignItems::Center, justify_content: JustifyContent::Center,
-            border: {UiRect::all(px(1))}, border_radius: {BorderRadius::all(percent(50))},
-        }
-        BorderColor::all(DIVIDER)
-        Children [ @{icon} ]
-    }
 }
 
 fn profile_icon_scene() -> impl Scene {
@@ -157,7 +148,9 @@ fn page_scene(
     empty: &'static str,
 ) -> impl Scene {
     bsn! {
-        Node { flex_grow: 1.0, min_width: px(0), min_height: px(0) }
+        GameMenuPage
+        Visibility::Hidden
+        Node { display: Display::None, flex_grow: 1.0, min_width: px(0), min_height: px(0) }
         Children [
             Node {
                 width: percent(37), min_width: px(0), flex_shrink: 0.0,
@@ -241,10 +234,48 @@ fn workspace_placeholder_scene() -> impl Scene {
     }
 }
 
+fn open_page(
+    event: On<Activate>,
+    control: Res<LocalControl>,
+    buttons: Query<&PageButton>,
+    panel: Single<(&mut Node, &mut Visibility, &mut GameMenuPanel), Without<GameMenuPage>>,
+    mut pages: Query<(Entity, &mut Node, &mut Visibility), With<GameMenuPage>>,
+) {
+    if *control != LocalControl::GameMenu {
+        return;
+    }
+    let page = buttons.get(event.entity).expect("game menu page button").0;
+    assert!(pages.contains(page), "game menu button must target a page");
+    for (entity, mut node, mut visibility) in &mut pages {
+        show_node(&mut node, &mut visibility, entity == page);
+    }
+    let (mut node, mut visibility, mut panel) = panel.into_inner();
+    panel.0 = Some(event.entity);
+    show_node(&mut node, &mut visibility, true);
+}
+
+fn back_from_game_menu(
+    back: Res<MenuBack>,
+    mut control: ResMut<LocalControl>,
+    panel: Single<(&mut Node, &mut Visibility, &mut GameMenuPanel)>,
+    mut focus: ResMut<InputFocus>,
+) {
+    if !back.0 || *control != LocalControl::GameMenu {
+        return;
+    }
+    let (mut node, mut visibility, mut panel) = panel.into_inner();
+    if let Some(opener) = panel.0.take() {
+        show_node(&mut node, &mut visibility, false);
+        focus.set(opener, FocusCause::Auto);
+    } else {
+        *control = LocalControl::Playing;
+    }
+}
+
 fn sync_game_menu(
     control: Res<LocalControl>,
     menu: Single<(&mut Node, &mut Visibility), With<GameMenu>>,
-    rail: Single<&SelectedTab, With<GameMenuRail>>,
+    profile: Single<Entity, With<ProfileButton>>,
     mut focus: ResMut<InputFocus>,
     mut cursor: ResMut<CursorMotion>,
 ) {
@@ -255,10 +286,9 @@ fn sync_game_menu(
     }
     show_node(&mut node, &mut visibility, show);
     if show {
-        let selected = rail.0.expect("game menu has a selected tab");
-        focus.set(selected, FocusCause::Auto);
-        cursor.slide_to(selected);
-    } else if *control == LocalControl::Playing {
+        focus.set(*profile, FocusCause::Auto);
+        cursor.slide_to(*profile);
+    } else {
         focus.clear();
         cursor.recenter();
     }

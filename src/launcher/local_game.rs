@@ -2,9 +2,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use avian3d::prelude::{PhysicsPlugins, SpatialQuery, SpatialQueryFilter};
 use bevy::{
-    ecs::message::MessageCursor,
-    input::{InputSystems, keyboard::KeyboardInput},
-    input_focus::InputFocusSystems,
+    input::InputSystems,
     prelude::*,
     transform::TransformSystems,
     ui::IsDefaultUiCamera,
@@ -96,10 +94,9 @@ impl Plugin for LocalGamePlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    (refresh_character_bindings, route_menu_input, sync_capture)
+                    (refresh_character_bindings, sync_capture)
                         .chain()
                         .after(InputSystems)
-                        .before(InputFocusSystems::Dispatch)
                         .before(EnhancedInputSystems::Update),
                     sample_actions.after(EnhancedInputSystems::Apply),
                 )
@@ -284,65 +281,7 @@ fn spawn_character(
     };
 }
 
-fn route_menu_input(
-    mut control: ResMut<LocalControl>,
-    bindings: Res<LocalBindings>,
-    window: Single<(Entity, &Window), With<PrimaryWindow>>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut keyboard: ResMut<Messages<KeyboardInput>>,
-    mut cursor: Local<MessageCursor<KeyboardInput>>,
-) {
-    if !matches!(*control, LocalControl::Playing | LocalControl::GameMenu) {
-        cursor.clear(&keyboard);
-        return;
-    }
-
-    let (entity, window) = *window;
-    // Don't dispatch the same press to the pause menu's Back handler.
-    let pause = keys.clear_just_pressed(KeyCode::Escape) || !window.focused;
-    let is_shortcut = |event: &KeyboardInput| {
-        event.window == entity
-            && event.state.is_pressed()
-            && bindings.game_menu.contains(&event.key_code.into())
-    };
-    let mut toggle = false;
-    if cursor.clone().read(&keyboard).any(is_shortcut) {
-        // Like the reserved secondary click, this shortcut takes precedence over widget input.
-        // In particular, Tab must not also move Bevy's UI focus.
-        let remaining: Vec<_> = cursor
-            .read(&keyboard)
-            .filter(|event| {
-                if is_shortcut(event) {
-                    toggle |= !event.repeat;
-                    false
-                } else {
-                    true
-                }
-            })
-            .cloned()
-            .collect();
-        keyboard.clear();
-        keyboard.write_batch(remaining);
-    }
-    cursor.clear(&keyboard);
-
-    if pause {
-        *control = LocalControl::PauseMenu;
-    } else if toggle
-        || bindings.game_menu.iter().any(|binding| {
-            matches!(*binding, Binding::MouseButton { button, .. } if mouse.just_pressed(button))
-        })
-    {
-        *control = if *control == LocalControl::Playing {
-            LocalControl::GameMenu
-        } else {
-            LocalControl::Playing
-        };
-    }
-}
-
-fn sync_capture(
+pub(super) fn sync_capture(
     mut commands: Commands,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     control: Res<LocalControl>,

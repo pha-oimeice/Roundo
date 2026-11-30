@@ -82,16 +82,16 @@ enum Device {
 }
 
 #[derive(Resource, Default)]
-struct ControlsState {
+pub(super) struct ControlsState {
     device: Device,
     action: Option<String>,
     key_filter: Option<Key>,
     filtered_collapsed: BTreeSet<usize>,
-    capture: Option<Capture>,
+    pub(super) capture: Option<Capture>,
     error: String,
 }
 
-struct Capture {
+pub(super) struct Capture {
     action: String,
     previous: Option<Key>,
     ready: bool,
