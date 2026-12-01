@@ -53,6 +53,7 @@ impl GenerationPlan {
         &mut self,
         physics: HashSet<ChunkCoordinate>,
         view: Option<PcgRenderView>,
+        generator: &dyn ChunkGenerator,
         loaded: &HashMap<ChunkCoordinate, GeneratedChunk>,
     ) {
         if self.physics == physics && self.view == view {
@@ -62,7 +63,10 @@ impl GenerationPlan {
         let desired = physics
             .iter()
             .copied()
-            .chain(view.into_iter().flat_map(PcgRenderView::positions))
+            .chain(
+                view.into_iter()
+                    .flat_map(|view| view.positions(generator.potentially_nonempty_chunks())),
+            )
             .collect::<HashSet<_>>();
         if self.physics == physics && self.desired == desired {
             return;
@@ -122,13 +126,7 @@ fn spawn_generated_local_coordinates(
     coordinates: Res<GeneratedLocalCoordinates>,
 ) {
     for coordinate in &coordinates.0 {
-        commands.spawn((
-            LocalCoordinate::default(),
-            LocalCoordinateIdentity(coordinate.id),
-            coordinate.clone(),
-            RigidBody::Static,
-            LocalCoordinateTransform::default(),
-        ));
+        commands.spawn(coordinate.clone().into_static_bundle());
     }
 }
 
@@ -181,7 +179,7 @@ fn prepare_generated_chunks(
         } = &mut *world;
         let loaded = loaded_chunks.entry(generated.id).or_default();
         let plan = generation_plans.entry(generated.id).or_default();
-        plan.reconcile(physics, view, loaded);
+        plan.reconcile(physics, view, generated.generator.as_ref(), loaded);
         for position in plan
             .evicting
             .drain(..plan.evicting.len().min(MAX_CHUNKS_EVICTED_PER_TICK))

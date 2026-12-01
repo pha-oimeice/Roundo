@@ -48,6 +48,7 @@ mod cursor_motion;
 mod cursor_trail;
 mod directory;
 mod form;
+mod game_hud;
 mod game_menu;
 mod general;
 mod graphics;
@@ -75,6 +76,7 @@ impl Plugin for LauncherUiPlugin {
             controls::ControlsPlugin,
             cursor_motion::CursorMotionPlugin,
             cursor_trail::CursorTrailPlugin,
+            game_hud::GameHudPlugin,
             game_menu::GameMenuPlugin,
             general::GeneralPlugin,
             graphics::GraphicsPlugin,

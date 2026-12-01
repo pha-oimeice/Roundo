@@ -20,7 +20,8 @@ use crate::{
 };
 use avian3d::prelude::RigidBody;
 use bevy::prelude::{
-    App, Commands, Component, IntoScheduleConfigs, Plugin, Query, Res, ResMut, Resource, Startup,
+    App, Bundle, Commands, Component, IntoScheduleConfigs, Plugin, Query, Res, ResMut, Resource,
+    Startup,
     SystemSet, Update,
 };
 use generation::{ChunkGenerationJob, ChunkGenerationWorker};
@@ -53,6 +54,13 @@ impl LocalCoordinateServerPlugin {
     /// Creates a plugin with one scene-S1 superflat coordinate at height zero.
     pub fn new() -> Self {
         Self::with_generator(SuperflatGenerator::default())
+    }
+
+    /// Installs the generation runtime without any startup coordinates.
+    pub fn without_startup_coordinates() -> Self {
+        Self {
+            generated_coordinates: Vec::new(),
+        }
     }
 
     /// Creates a plugin whose only generated coordinate uses `generator`.
@@ -115,6 +123,17 @@ impl PcgLocalCoordinate {
             generator: Arc::new(generator),
             scene_id: SceneId::S1,
         }
+    }
+
+    /// Installs this generator on a fresh static coordinate root.
+    pub fn into_static_bundle(self) -> impl Bundle {
+        (
+            LocalCoordinate::default(),
+            LocalCoordinateIdentity(self.id),
+            self,
+            RigidBody::Static,
+            LocalCoordinateTransform::default(),
+        )
     }
 
     /// Assigns the scene whose observers may request this coordinate.

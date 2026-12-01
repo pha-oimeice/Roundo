@@ -6,7 +6,10 @@ use super::{
 };
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use std::{collections::VecDeque, ops::Range};
+use std::{
+    collections::VecDeque,
+    ops::{Range, RangeInclusive},
+};
 
 /// A finite seeded maze. The voxel volume starts at `[0, 0, 0]`; space outside it is empty.
 pub struct MazeGenerator {
@@ -40,6 +43,11 @@ impl MazeGenerator {
 }
 
 impl ChunkGenerator for MazeGenerator {
+    fn potentially_nonempty_chunks(&self) -> [RangeInclusive<i64>; 3] {
+        let axis = self.chunk_axis();
+        std::array::from_fn(|_| axis.start..=axis.end - 1)
+    }
+
     fn generate_chunk(&self, coordinate: ChunkCoordinate) -> GeneratedChunk {
         let axis = self.chunk_axis();
         if coordinate.iter().any(|position| !axis.contains(position)) {

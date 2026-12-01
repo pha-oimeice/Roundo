@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::RangeInclusive, sync::Arc};
 
 /// Fixed voxel count along each generated chunk axis.
 pub const CHUNK_EDGE_LENGTH: usize = 16;
@@ -14,6 +14,13 @@ pub type ChunkCoordinate = [i64; 3];
 pub trait ChunkGenerator {
     /// Returns the complete chunk at `coordinate` for this generator's configuration.
     fn generate_chunk(&self, coordinate: ChunkCoordinate) -> GeneratedChunk;
+
+    /// Conservative chunk-coordinate bounds. Outside these ranges every chunk
+    /// must be empty. This only prunes speculative render generation; physics
+    /// still materializes requested empty chunks for readiness checks.
+    fn potentially_nonempty_chunks(&self) -> [RangeInclusive<i64>; 3] {
+        std::array::from_fn(|_| i64::MIN..=i64::MAX)
+    }
 }
 
 /// Dense immutable material samples for one fixed-size chunk, without placement metadata.

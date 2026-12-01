@@ -2,7 +2,7 @@ use crate::{
     ConfigDirectory,
     config_document::{ConfigDocument, ReadConfig},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt,
@@ -53,11 +53,40 @@ pub struct ProfileRecord {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalTerrainAlgorithm {
+    Superflat,
+    InfiniteSpheres,
+    Maze,
+}
+
+impl LocalTerrainAlgorithm {
+    pub const ALL: [Self; 3] = [Self::Superflat, Self::InfiniteSpheres, Self::Maze];
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LocalSaveRecord {
     pub name: String,
     pub created_at: SystemTime,
     pub play_time: Duration,
+    // Unusable values stay on disk but are excluded from the editable projection.
+    #[serde(
+        default,
+        deserialize_with = "read_terrain_algorithm",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub terrain_algorithm: Option<LocalTerrainAlgorithm>,
+}
+
+fn read_terrain_algorithm<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LocalTerrainAlgorithm>, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    Ok(value.as_str().and_then(|name| {
+        LocalTerrainAlgorithm::deserialize(serde::de::value::StrDeserializer::<D::Error>::new(name))
+            .ok()
+    }))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -78,6 +107,12 @@ mod private {
         const PATH: &'static str;
         const SUPPORTS_SELECTION: bool = false;
         fn validate(&self) -> Result<(), &'static str>;
+        fn validate_creation(&self) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn validate_update(&self, _next: &Self) -> Result<(), &'static str> {
+            Ok(())
+        }
     }
 
     fn require_text(value: &str, error: &'static str) -> Result<(), &'static str> {
@@ -102,6 +137,19 @@ mod private {
 
         fn validate(&self) -> Result<(), &'static str> {
             require_text(&self.name, "save name must not be empty")
+        }
+
+        fn validate_creation(&self) -> Result<(), &'static str> {
+            self.terrain_algorithm
+                .map(|_| ())
+                .ok_or("a new save requires a valid terrain algorithm")
+        }
+
+        fn validate_update(&self, next: &Self) -> Result<(), &'static str> {
+            if self.terrain_algorithm != next.terrain_algorithm {
+                return Err("terrain algorithm cannot change after save creation");
+            }
+            Ok(())
         }
     }
 
@@ -167,12 +215,23 @@ impl ConfigDirectory {
         Ok(records.entries)
     }
 
+    pub fn load_launcher_entry<T: LauncherRecord>(&self, id: LauncherEntryId) -> Result<T, String> {
+        let (_, mut records) = self.open_launcher_entries::<T>()?;
+        records.entries.remove(&id).ok_or_else(|| {
+            format!(
+                "record `{id}` is missing from {}",
+                self.root.join(T::PATH).display()
+            )
+        })
+    }
+
     pub fn create_launcher_entry<T: LauncherRecord>(
         &self,
         record: T,
     ) -> Result<LauncherEntryId, String> {
         let id = LauncherEntryId(Uuid::new_v4());
         self.edit_launcher_entries::<T, _>(|records| {
+            record.validate_creation()?;
             match records.entries.entry(id) {
                 Entry::Vacant(entry) => {
                     entry.insert(record);
@@ -194,7 +253,9 @@ impl ConfigDirectory {
                 .entries
                 .get_mut(&id)
                 .ok_or_else(|| format!("record `{id}` no longer exists"))?;
+            let previous = record.clone();
             edit(record)?;
+            previous.validate_update(record)?;
             Ok(record.clone())
         })
     }

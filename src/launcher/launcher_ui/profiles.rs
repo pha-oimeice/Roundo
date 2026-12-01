@@ -177,6 +177,7 @@ fn form_scene(font: Handle<Font>) -> impl Scene {
         font,
         "Create a profile",
         bsn! { AccessibleLabel("Profile name") ProfileName on(update_submit) },
+        (),
         bsn! { on(cancel_form) },
         bsn! { SubmitProfile on(create_profile) },
     );

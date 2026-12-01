@@ -1,4 +1,6 @@
-use super::super::local_game::{LocalControl, LocalLogin, LocalScreen, start_local_player};
+use super::super::local_game::{
+    LocalControl, LocalLogin, LocalScreen, install_save_terrain, start_local_player,
+};
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
     directory::{
@@ -11,6 +13,7 @@ use super::{
     launcher_label_with_font,
     profiles::SelectedProfileIdentity,
     search::{SearchQuery, search_field_scene},
+    show_node,
 };
 use bevy::{
     app::{AppExit, OnAppExitSystems},
@@ -28,13 +31,16 @@ use bevy::{
     ui_widgets::Activate,
 };
 use chrono::{DateTime, Utc};
-use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, LocalSaveRecord};
+use roundo_infrastructure::user_config::{
+    ConfigDirectory, LauncherEntryId, LocalSaveRecord, LocalTerrainAlgorithm,
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SAVE_NAME: TextField = TextField {
     label: "Name",
     required: true,
 };
+const INVALID_TERRAIN: &str = "Invalid save: terrain_algorithm is missing or invalid.";
 
 pub(super) struct LocalSavesPlugin;
 
@@ -48,7 +54,7 @@ impl Plugin for LocalSavesPlugin {
             .add_systems(OnEnter(LocalScreen::Game), show_loading_view)
             .add_systems(
                 Update,
-                sync_loading_view.run_if(in_state(LocalScreen::Game)),
+                dismiss_loading_view_when_ready.run_if(in_state(LocalScreen::Game)),
             )
             .add_systems(OnExit(LocalScreen::Game), restore_launcher)
             .add_systems(Last, save_session_on_app_exit.in_set(OnAppExitSystems));
@@ -76,6 +82,10 @@ struct SaveFilterInput;
 struct SaveRowLabels {
     title: Entity,
     runtime: Entity,
+    terrain: Entity,
+    load: Entity,
+    load_label: Entity,
+    load_as_root: Entity,
 }
 
 #[derive(Component, FromTemplate)]
@@ -91,7 +101,19 @@ struct AddSaveButton;
 struct SaveFormSlot;
 
 #[derive(Clone, Component, Default)]
-struct SaveForm;
+struct SaveForm(Option<LocalTerrainAlgorithm>);
+
+#[derive(Clone, Component, Default)]
+struct TerrainPickerButton;
+
+#[derive(Clone, Component, Default)]
+struct TerrainPickerCaption;
+
+#[derive(Clone, Component, Default)]
+struct TerrainPickerList;
+
+#[derive(Clone, Component)]
+struct TerrainOption(LocalTerrainAlgorithm);
 
 #[derive(Clone, Component, Default)]
 struct SaveNameInput;
@@ -145,8 +167,10 @@ fn sync_save_rows(
         &mut Visibility,
     )>,
     mut labels: Query<&mut Text>,
+    load_buttons: Query<Has<InteractionDisabled>, With<SaveRowAction>>,
     parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
     let (filter_input, filter) = filter.into_inner();
     for (row, save, fields, mut node, mut visibility) in &mut rows {
@@ -158,6 +182,20 @@ fn sync_save_rows(
                 .clone_from(&save.record.name);
             labels.get_mut(fields.runtime).expect("save runtime").0 =
                 runtime_label(save.record.play_time);
+            let algorithm = save.record.terrain_algorithm;
+            labels.get_mut(fields.terrain).expect("save terrain").0 = save_terrain_label(algorithm);
+            labels
+                .get_mut(fields.load_label)
+                .expect("save load label")
+                .0 = load_button_label(algorithm).into();
+            for button in [fields.load, fields.load_as_root] {
+                set_button_enabled(
+                    &mut commands,
+                    button,
+                    load_buttons.get(button).expect("save load button"),
+                    algorithm.is_some(),
+                );
+            }
         } else if !filter.is_changed() {
             continue;
         }
@@ -193,19 +231,103 @@ fn toggle_save_form(
 }
 
 fn save_form_scene(font: Handle<Font>) -> impl Scene {
+    let terrain = terrain_picker_scene(font.clone());
     let form = SAVE_NAME.create_scene(
         font,
         "Create a save",
         bsn! { AccessibleLabel("Save name") SaveNameInput on(update_create_button) },
+        bsn_list! { @{terrain} },
         bsn! { on(cancel_save_form) },
         bsn! { CreateSaveButton on(create_save) },
     );
     bsn! { @{form} SaveForm }
 }
 
+fn terrain_algorithm_label(algorithm: LocalTerrainAlgorithm) -> &'static str {
+    match algorithm {
+        LocalTerrainAlgorithm::Superflat => "Superflat",
+        LocalTerrainAlgorithm::InfiniteSpheres => "Infinite Spheres",
+        LocalTerrainAlgorithm::Maze => "3D Maze",
+    }
+}
+
+fn terrain_algorithm_caption(algorithm: LocalTerrainAlgorithm) -> String {
+    format!("PTG: {}", terrain_algorithm_label(algorithm))
+}
+
+fn terrain_picker_scene(font: Handle<Font>) -> impl Scene {
+    let choices = LocalTerrainAlgorithm::ALL
+        .into_iter()
+        .map(|algorithm| {
+            let option = TerrainOption(algorithm);
+            let label = terrain_algorithm_label(algorithm);
+            bsn! {
+                @FeathersButton { @caption: bsn! { @caption(label) } }
+                option
+                on(select_terrain_algorithm)
+            }
+        })
+        .collect::<Vec<_>>();
+    bsn! {
+        Node { flex_direction: FlexDirection::Column, row_gap: px(8) }
+        InheritableFont { font: font, font_size: FontSize::Px(16.0) }
+        Children [
+            @FeathersButton
+            TerrainPickerButton
+            on(toggle_terrain_picker)
+            Children [ TerrainPickerCaption @caption("Select PTG algorithm*") Pickable::IGNORE ]
+            --
+            TerrainPickerList
+            Visibility::Hidden
+            Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(4) }
+            Children [ {choices} ]
+        ]
+    }
+}
+
+fn toggle_terrain_picker(
+    _: On<Activate>,
+    list: Single<(&mut Node, &mut Visibility), With<TerrainPickerList>>,
+) {
+    let (mut node, mut visibility) = list.into_inner();
+    let show = node.display == Display::None;
+    show_node(&mut node, &mut visibility, show);
+}
+
+fn select_terrain_algorithm(
+    event: On<Activate>,
+    options: Query<(&TerrainOption, &InheritedVisibility)>,
+    mut form: Single<&mut SaveForm>,
+    mut caption: Single<&mut Text, With<TerrainPickerCaption>>,
+    list: Single<(&mut Node, &mut Visibility), With<TerrainPickerList>>,
+    picker: Single<Entity, With<TerrainPickerButton>>,
+    input: Single<&EditableText, With<SaveNameInput>>,
+    create_button: Single<(Entity, Has<InteractionDisabled>), With<CreateSaveButton>>,
+    mut commands: Commands,
+    mut focus: ResMut<InputFocus>,
+) {
+    let (&TerrainOption(algorithm), visible) = options.get(event.entity).expect("terrain option");
+    let (mut node, mut visibility) = list.into_inner();
+    if !visible.get() || node.display == Display::None {
+        return;
+    }
+    form.0 = Some(algorithm);
+    caption.0 = terrain_algorithm_caption(algorithm);
+    show_node(&mut node, &mut visibility, false);
+    focus.set(*picker, FocusCause::Auto);
+    let (button, disabled) = *create_button;
+    set_button_enabled(
+        &mut commands,
+        button,
+        disabled,
+        SAVE_NAME.read(&input).is_some(),
+    );
+}
+
 fn update_create_button(
     event: On<TextEditChange>,
     input: Query<&EditableText, With<SaveNameInput>>,
+    form: Single<&SaveForm>,
     button: Single<(Entity, Has<InteractionDisabled>), With<CreateSaveButton>>,
     mut commands: Commands,
 ) {
@@ -215,7 +337,7 @@ fn update_create_button(
         &mut commands,
         button,
         disabled,
-        SAVE_NAME.read(text).is_some(),
+        form.0.is_some() && SAVE_NAME.read(text).is_some(),
     );
 }
 
@@ -232,7 +354,7 @@ fn cancel_save_form(
 fn create_save(
     _: On<Activate>,
     input: Single<&EditableText, With<SaveNameInput>>,
-    form: Single<Entity, With<SaveForm>>,
+    form: Single<(Entity, &SaveForm)>,
     list: Single<Entity, With<SaveList>>,
     add_button: Single<Entity, With<AddSaveButton>>,
     font: Res<LauncherFont>,
@@ -240,13 +362,15 @@ fn create_save(
     mut commands: Commands,
     mut feedback: ResMut<DirectoryFeedback>,
 ) {
-    let Some(name) = SAVE_NAME.read(&input) else {
+    let (form, selection) = *form;
+    let (Some(name), Some(terrain_algorithm)) = (SAVE_NAME.read(&input), selection.0) else {
         return;
     };
     let record = LocalSaveRecord {
         name,
         created_at: SystemTime::now(),
         play_time: Duration::ZERO,
+        terrain_algorithm: Some(terrain_algorithm),
     };
     let id = match ConfigDirectory::executable().create_launcher_entry(record.clone()) {
         Ok(id) => id,
@@ -256,7 +380,7 @@ fn create_save(
     commands
         .spawn_scene(save_row_scene(font.0.clone(), LocalSave { id, record }))
         .insert(ChildOf(*list));
-    close_directory_form(&mut commands, &mut focus, *form, *add_button);
+    close_directory_form(&mut commands, &mut focus, form, *add_button);
 }
 
 fn runtime_label(runtime: Duration) -> String {
@@ -267,6 +391,14 @@ fn runtime_label(runtime: Duration) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
+}
+
+fn save_terrain_label(algorithm: Option<LocalTerrainAlgorithm>) -> String {
+    algorithm.map_or_else(|| INVALID_TERRAIN.into(), terrain_algorithm_caption)
+}
+
+fn load_button_label(algorithm: Option<LocalTerrainAlgorithm>) -> &'static str {
+    if algorithm.is_some() { "Load" } else { "Invalid" }
 }
 
 fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
@@ -288,10 +420,17 @@ fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
         |time| format!("Created: {}", time.format("%Y-%m-%d %H:%M:%S UTC")),
     );
     let runtime = runtime_label(save.record.play_time);
+    let algorithm = save.record.terrain_algorithm;
+    let terrain = save_terrain_label(algorithm);
+    let load_label = load_button_label(algorithm);
+    let invalid = algorithm.is_none();
     bsn! {
         #SaveRow
         save
-        SaveRowLabels { title: #SaveTitle, runtime: #SaveRuntime }
+        SaveRowLabels {
+            title: #SaveTitle, runtime: #SaveRuntime, terrain: #SaveTerrain,
+            load: #Load, load_label: #LoadLabel, load_as_root: #LoadAsRoot,
+        }
         @directory_row_scene()
         Children [
             Node { column_gap: px(8) }
@@ -308,10 +447,12 @@ fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
                     Pickable::IGNORE
                 ]
                 --
+                #Load
                 @directory_row_action_scene()
                 SaveRowAction(#SaveRow)
+                @{invalid.then(|| bsn! { InteractionDisabled })}
                 on(load_save)
-                Children [ @caption("Load") Pickable::IGNORE ]
+                Children [ #LoadLabel @caption(load_label) Pickable::IGNORE ]
             ]
             --
             #SaveDetails
@@ -326,13 +467,18 @@ fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
                 #SaveRuntime
                 @launcher_label_with_font(font.clone(), runtime, 16.0)
                 --
+                #SaveTerrain
+                @launcher_label_with_font(font.clone(), terrain, 16.0)
+                --
                 @launcher_label_with_font(font.clone(), "Size: Not available (no save file)", 16.0)
                 --
                 Node { justify_content: JustifyContent::FlexEnd, flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8) }
                 Children [
+                    #LoadAsRoot
                     @directory_detail_button_scene(font.clone(), "Load as Root", ButtonVariant::Primary)
                     SaveRowAction(#SaveRow)
                     LoadAsRoot
+                    @{invalid.then(|| bsn! { InteractionDisabled })}
                     on(load_save)
                     --
                     @directory_detail_button_scene(font.clone(), "Delete", ButtonVariant::Normal)
@@ -396,7 +542,7 @@ fn delete_save(
 fn load_save(
     event: On<Activate>,
     actions: Query<(&SaveRowAction, Has<LoadAsRoot>, &InheritedVisibility)>,
-    saves: Query<(), With<LocalSave>>,
+    saves: Query<&LocalSave>,
     profile: SelectedProfileIdentity,
     session: Res<LocalSession>,
     mut feedback: ResMut<DirectoryFeedback>,
@@ -404,8 +550,12 @@ fn load_save(
 ) {
     let (action, as_root, visible) = actions.get(event.entity).expect("load save button");
     let row = action.0;
-    if !visible.get() || session.0.is_some() || !saves.contains(row) {
+    if !visible.get() || session.0.is_some() {
         return;
+    }
+    let Ok(save) = saves.get(row) else { return };
+    if save.record.terrain_algorithm.is_none() {
+        return feedback.report(DirectoryKind::Local, INVALID_TERRAIN.into());
     }
     let login = if as_root {
         LocalLogin::Root
@@ -424,9 +574,38 @@ fn load_save(
         if world.resource::<LocalSession>().0.is_some() {
             return;
         }
-        let Some(save_id) = world.get::<LocalSave>(row).map(|save| save.id) else {
+        let Some(save) = world.get::<LocalSave>(row) else {
             return;
         };
+        let (save_id, listed_algorithm) = (save.id, save.record.terrain_algorithm);
+        if listed_algorithm.is_none() {
+            return;
+        }
+        let current = match ConfigDirectory::executable().load_launcher_entry::<LocalSaveRecord>(save_id) {
+            Ok(record) => record,
+            Err(error) => {
+                return world
+                    .resource_mut::<DirectoryFeedback>()
+                    .report(DirectoryKind::Local, error);
+            }
+        };
+        let Some(terrain_algorithm) = current.terrain_algorithm else {
+            world
+                .get_mut::<LocalSave>(row)
+                .expect("save row")
+                .record
+                .terrain_algorithm = None;
+            return world
+                .resource_mut::<DirectoryFeedback>()
+                .report(DirectoryKind::Local, INVALID_TERRAIN.into());
+        };
+        if listed_algorithm != Some(terrain_algorithm) {
+            return world.resource_mut::<DirectoryFeedback>().report(
+                DirectoryKind::Local,
+                "Terrain algorithm changed on disk; reopen the launcher before loading.".into(),
+            );
+        }
+        install_save_terrain(world, save_id, terrain_algorithm);
         start_local_player(world, save_id, login);
         world
             .resource_mut::<DirectoryFeedback>()
@@ -475,36 +654,53 @@ fn show_loading_view(
             @FeathersButton { @caption: bsn! { @caption("Back to Launcher") } }
             InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
             AutoFocus
-            on(return_to_launcher)
+            on(cancel_loading)
         ]
-    });
+    })
+    .insert(DespawnOnExit(LocalScreen::Game));
+}
+
+fn cancel_loading(
+    _: On<Activate>,
+    control: Res<LocalControl>,
+    mut next: ResMut<NextState<LocalScreen>>,
+) {
+    if *control == LocalControl::Loading {
+        next.set(LocalScreen::Launcher);
+    }
 }
 
 pub(super) fn return_to_launcher(_: On<Activate>, mut next: ResMut<NextState<LocalScreen>>) {
     next.set(LocalScreen::Launcher);
 }
 
-fn sync_loading_view(
+fn dismiss_loading_view_when_ready(
     control: Res<LocalControl>,
-    mut loading: Single<(&mut Node, &mut Visibility), With<LocalLoadingView>>,
+    loading: Option<Single<Entity, With<LocalLoadingView>>>,
+    parents: Query<&ChildOf>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
-    if control.is_changed() && *control != LocalControl::Loading {
-        loading.0.display = Display::None;
-        *loading.1 = Visibility::Hidden;
+    let Some(loading) = loading else { return };
+    if *control == LocalControl::Loading {
+        return;
     }
+    if let Some(focused) = focus.get()
+        && (focused == *loading || parents.iter_ancestors(focused).any(|parent| parent == *loading))
+    {
+        focus.clear();
+    }
+    commands.entity(*loading).despawn();
 }
 
 fn restore_launcher(
     mut session: ResMut<LocalSession>,
     mut saves: Query<&mut LocalSave>,
     mut launcher: Single<(&mut Node, &mut Visibility), With<LauncherRoot>>,
-    loading: Single<Entity, With<LocalLoadingView>>,
     add_button: Single<Entity, With<AddSaveButton>>,
     mut focus: ResMut<InputFocus>,
-    mut commands: Commands,
     mut feedback: ResMut<DirectoryFeedback>,
 ) {
-    commands.entity(*loading).despawn();
     if let Some(active) = session.0.take() {
         let mut save = saves.get_mut(active.row).expect("active local save");
         match save_play_time(&active, &save) {

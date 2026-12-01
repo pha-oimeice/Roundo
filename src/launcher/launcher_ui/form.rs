@@ -6,7 +6,7 @@ use bevy::{
     },
     input_focus::{AutoFocus, FocusCause, InputFocus},
     prelude::*,
-    scene::Scene,
+    scene::{Scene, SceneList},
     text::{EditableText, TextEdit},
     ui::InteractionDisabled,
 };
@@ -43,6 +43,7 @@ impl TextField {
         font: Handle<Font>,
         title: &'static str,
         input: impl Scene,
+        extra_fields: impl SceneList,
         cancel: impl Scene,
         submit: impl Scene,
     ) -> impl Scene {
@@ -68,6 +69,8 @@ impl TextField {
                         AutoFocus
                     ]
                 ]
+                --
+                {extra_fields}
                 --
                 Node { justify_content: JustifyContent::FlexEnd, column_gap: px(8) }
                 Children [

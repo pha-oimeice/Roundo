@@ -25,8 +25,13 @@ impl Default for SuperflatGenerator {
 }
 
 impl ChunkGenerator for SuperflatGenerator {
+    fn potentially_nonempty_chunks(&self) -> [std::ops::RangeInclusive<i64>; 3] {
+        let y = self.height.div_euclid(CHUNK_EDGE_LENGTH as i64);
+        [i64::MIN..=i64::MAX, y..=y, i64::MIN..=i64::MAX]
+    }
+
     fn generate_chunk(&self, [_, y, _]: ChunkCoordinate) -> GeneratedChunk {
-        if y != self.height.div_euclid(CHUNK_EDGE_LENGTH as i64) {
+        if !self.potentially_nonempty_chunks()[1].contains(&y) {
             return GeneratedChunk::default();
         }
 
