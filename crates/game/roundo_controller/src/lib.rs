@@ -14,7 +14,7 @@ pub use lifecycle::{
 };
 
 use bevy::prelude::{
-    App, Component, Entity, On, Plugin, Query, Remove, ResMut, Resource, World,
+    App, Component, Discard, Entity, On, Plugin, Query, Remove, Res, ResMut, Resource, World,
 };
 use roundo_contracts::{ControllerAccessLevel, ControllerId, PlayerId};
 use roundo_creature::IntentBodyId;
@@ -289,13 +289,19 @@ impl Plugin for ControllerLifecyclePlugin {
 }
 
 fn reclaim_removed_player(
-    removal: On<Remove<Player>>,
-    mut players: ResMut<PlayerRegistry>,
+    discard: On<Discard<Player>>,
+    registry: Res<PlayerRegistry>,
+    players: Query<&Player>,
     mut controllers: Query<&mut Controller>,
 ) {
-    let Some(player_id) = players.remove_player_entity(removal.entity) else {
+    // The Discard observer sees the old component before its hook clears the index.
+    let Ok(player) = players.get(discard.entity) else {
         return;
     };
+    let player_id = player.id();
+    if registry.player_entity(player_id) != Some(discard.entity) {
+        return;
+    }
     for mut controller in &mut controllers {
         if controller.current_owner == Some(ControllerOwner::Player(player_id)) {
             controller.current_owner = None;

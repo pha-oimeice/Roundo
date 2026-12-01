@@ -1,15 +1,15 @@
 use bevy::{
     ecs::template::FromTemplate,
-    feathers::{theme::ThemeTextColor, tokens},
     input_focus::{FocusCause, InputFocus},
     prelude::*,
     scene::{Scene, SceneList},
     ui_widgets::Activate,
 };
+use roundo_player::{Player, PlayerRegistry};
 
-use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen, start_local_player};
+use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen};
 use super::{
-    BACKGROUND, LauncherFont, MenuEmojiFont, content_header_divider_scene,
+    BACKGROUND, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
     cursor_motion::CursorMotion,
     launcher_label_with_font, launcher_scroll_area_scene, menu_emoji_scene,
     menu_navigation::MenuBack,
@@ -18,22 +18,21 @@ use super::{
 };
 
 mod avatar;
-
-const INTENT_BODY: &str = "Intent Body";
-const EXECUTION_BODY: &str = "Execution Body";
-const RECORD_BODY: &str = "Record Body";
+mod owned_bodies;
+use owned_bodies::BodyKind;
 
 pub(super) struct GameMenuPlugin;
 
 impl Plugin for GameMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu.after(start_local_player))
+        app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
             .add_systems(
                 Update,
                 (
                     back_from_game_menu,
                     sync_game_menu,
                     avatar::sync_intent_bodies,
+                    owned_bodies::sync_owned_bodies,
                 )
                     .chain()
                     .run_if(in_state(LocalScreen::Game)),
@@ -66,10 +65,17 @@ fn spawn_game_menu(
     font: Res<LauncherFont>,
     emoji_font: Res<MenuEmojiFont>,
     player: Res<LocalPlayer>,
+    registry: Res<PlayerRegistry>,
+    players: Query<&Player>,
 ) {
     let font = font.0.clone();
     let emoji_font = emoji_font.0.clone();
-    let player_name = player.name.clone();
+    let player_name = registry
+        .player_entity(player.id)
+        .and_then(|entity| players.get(entity).ok())
+        .expect("active local player instance")
+        .name
+        .clone();
     let side = RailSide::Left;
     commands
         .spawn_scene(bsn! {
@@ -85,15 +91,15 @@ fn spawn_game_menu(
                     PageButton(#AvatarPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), INTENT_BODY, menu_emoji_scene(emoji_font.clone(), "🧠", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Intent.title(), menu_emoji_scene(emoji_font.clone(), "🧠", 27.0))
                     PageButton(#IntentBodyPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), EXECUTION_BODY, menu_emoji_scene(emoji_font.clone(), "❤", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Execution.title(), menu_emoji_scene(emoji_font.clone(), "❤", 27.0))
                     PageButton(#ExecutionBodyPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), RECORD_BODY, menu_emoji_scene(emoji_font, "📕", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Record.title(), menu_emoji_scene(emoji_font, "📕", 27.0))
                     PageButton(#RecordBodyPage)
                     on(open_page)
                 ]
@@ -102,13 +108,13 @@ fn spawn_game_menu(
                 @avatar::page_scene(font.clone(), player_name)
                 --
                 #IntentBodyPage
-                @placeholder_page_scene(font.clone(), INTENT_BODY)
+                @owned_bodies::page_scene(font.clone(), BodyKind::Intent)
                 --
                 #ExecutionBodyPage
-                @placeholder_page_scene(font.clone(), EXECUTION_BODY)
+                @owned_bodies::page_scene(font.clone(), BodyKind::Execution)
                 --
                 #RecordBodyPage
-                @placeholder_page_scene(font, RECORD_BODY)
+                @owned_bodies::page_scene(font, BodyKind::Record)
             ]
         })
         .insert(DespawnOnExit(LocalScreen::Game));
@@ -140,16 +146,15 @@ fn body_panel_scene(
     }
 }
 
-fn placeholder_page_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
-    body_panel_scene(
-        font.clone(),
-        title,
-        bsn_list! {
-            @launcher_label_with_font(font, "Management is not available yet.", 16.0)
-            ThemeTextColor(tokens::TEXT_DIM)
-            Pickable::IGNORE
-        },
-    )
+fn body_row_scene(font: Handle<Font>, label: String) -> impl Scene {
+    bsn! {
+        Node {
+            align_items: AlignItems::Center, min_height: px(36), flex_shrink: 0.0,
+            padding: {UiRect::axes(px(10), px(6))}, border_radius: {BorderRadius::all(px(4))},
+        }
+        BackgroundColor(SIDEBAR)
+        Children [ @launcher_label_with_font(font, label, 16.0) ]
+    }
 }
 
 fn open_page(

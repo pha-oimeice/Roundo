@@ -1,9 +1,10 @@
 //! World-local Player poses and administrative queries.
-use super::{Player, PlayerId, SceneId};
+use super::{PlayerId, SceneId};
 use bevy::{
     ecs::system::SystemParam,
-    prelude::{Component, Query, Transform, Vec3, With},
+    prelude::{Component, Entity, Query, Res, Transform, Vec3, With},
 };
+use roundo_player::{Player, PlayerRegistry};
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 /// Marks entities owned by the authoritative presence server.
@@ -22,10 +23,12 @@ pub struct ServerPlayerSnapshot {
 /// Presence retains lookup, ordering and pose validation.
 #[derive(SystemParam)]
 pub struct PresenceAdmin<'w, 's> {
+    registry: Option<Res<'w, PlayerRegistry>>,
     players: Query<
         'w,
         's,
         (
+            Entity,
             &'static Player,
             &'static PlayerScene,
             &'static mut Transform,
@@ -35,24 +38,24 @@ pub struct PresenceAdmin<'w, 's> {
 }
 
 impl PresenceAdmin<'_, '_> {
-    pub fn players(&mut self) -> Vec<ServerPlayerSnapshot> {
+    pub fn players(&self) -> Vec<ServerPlayerSnapshot> {
+        let Some(registry) = &self.registry else {
+            return Vec::new();
+        };
         let mut players = self
             .players
-            .iter_mut()
-            .map(|(player, scene, transform)| ServerPlayerSnapshot {
-                player_id: player.id,
-                scene_id: scene.scene_id,
-                translation: transform.translation.to_array(),
-            })
+            .iter()
+            .filter(|(entity, player, _, _)| registry.player_entity(player.id()) == Some(*entity))
+            .map(|(_, player, scene, transform)| snapshot(player.id(), scene, transform))
             .collect::<Vec<_>>();
         players.sort_unstable_by_key(|player| player.player_id);
         players
     }
 
-    pub fn player(&mut self, player_id: PlayerId) -> Option<ServerPlayerSnapshot> {
-        self.players()
-            .into_iter()
-            .find(|player| player.player_id == player_id)
+    pub fn player(&self, player_id: PlayerId) -> Option<ServerPlayerSnapshot> {
+        let entity = self.registry.as_ref()?.player_entity(player_id)?;
+        let (_, player, scene, transform) = self.players.get(entity).ok()?;
+        (player.id() == player_id).then(|| snapshot(player_id, scene, transform))
     }
 
     /// Replaces an authoritative Player position after rejecting non-finite input.
@@ -60,12 +63,25 @@ impl PresenceAdmin<'_, '_> {
         if !translation.into_iter().all(f32::is_finite) {
             return None;
         }
-        let (_, _, mut transform) = self
-            .players
-            .iter_mut()
-            .find(|(player, _, _)| player.id == player_id)?;
+        let entity = self.registry.as_ref()?.player_entity(player_id)?;
+        let (_, player, _, mut transform) = self.players.get_mut(entity).ok()?;
+        if player.id() != player_id {
+            return None;
+        }
         transform.translation = Vec3::from_array(translation);
         Some(transform.translation.to_array())
+    }
+}
+
+fn snapshot(
+    player_id: PlayerId,
+    scene: &PlayerScene,
+    transform: &Transform,
+) -> ServerPlayerSnapshot {
+    ServerPlayerSnapshot {
+        player_id,
+        scene_id: scene.scene_id,
+        translation: transform.translation.to_array(),
     }
 }
 

@@ -1,4 +1,4 @@
-use super::super::local_game::{LocalControl, LocalLogin, LocalScreen};
+use super::super::local_game::{LocalControl, LocalLogin, LocalScreen, start_local_player};
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
     directory::{
@@ -398,8 +398,7 @@ fn load_save(
     actions: Query<(&SaveRowAction, Has<LoadAsRoot>, &InheritedVisibility)>,
     saves: Query<(), With<LocalSave>>,
     profile: SelectedProfileIdentity,
-    mut session: ResMut<LocalSession>,
-    mut next: ResMut<NextState<LocalScreen>>,
+    session: Res<LocalSession>,
     mut feedback: ResMut<DirectoryFeedback>,
     mut commands: Commands,
 ) {
@@ -421,13 +420,25 @@ fn load_save(
             "Select a Profile before loading, or use Load as Root.".into(),
         );
     };
-    feedback.clear(DirectoryKind::Local);
-    commands.insert_resource(login);
-    session.0 = Some(ActiveLocalSave {
-        row,
-        started_at: Instant::now(),
+    commands.queue(move |world: &mut World| {
+        if world.resource::<LocalSession>().0.is_some() {
+            return;
+        }
+        let Some(save_id) = world.get::<LocalSave>(row).map(|save| save.id) else {
+            return;
+        };
+        start_local_player(world, save_id, login);
+        world
+            .resource_mut::<DirectoryFeedback>()
+            .clear(DirectoryKind::Local);
+        world.resource_mut::<LocalSession>().0 = Some(ActiveLocalSave {
+            row,
+            started_at: Instant::now(),
+        });
+        world
+            .resource_mut::<NextState<LocalScreen>>()
+            .set(LocalScreen::Game);
     });
-    next.set(LocalScreen::Game);
 }
 
 fn show_loading_view(

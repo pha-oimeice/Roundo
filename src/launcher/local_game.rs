@@ -17,13 +17,14 @@ use roundo_creature::{
     TestExecutionBodyPrototype,
 };
 use roundo_infrastructure::user_config::LauncherEntryId;
+use roundo_life::{LifeInstances, LifeRuntimePlugin};
 use roundo_local_coordinate::{
     CHUNK_EDGE_LENGTH, CoordinateIncarnation, LocalCoordinateServerPlugin,
     LocalCoordinateServerSet, LocalPhysicsDemands, PcgLocalCoordinate, PcgRenderView,
     PhysicsDemandBudget, PhysicsDemandId, PhysicsDemandRegion, PhysicsRegionReadiness,
     SuperflatGenerator, VoxelEditBudget, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
-use roundo_player::{PlayerKey, PlayerRegistry, find_or_create_player};
+use roundo_player::{PlayerRegistry, spawn_player};
 use roundo_rendering::DebugCamera;
 use uuid::Uuid;
 
@@ -33,6 +34,10 @@ use super::{
         LocalBindings, LocalCharacter, LocalIntent, refresh_character_bindings, sample_actions,
     },
 };
+
+mod debug_bodies;
+pub(super) use debug_bodies::OwnedConceptBodies;
+use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
 
 pub(super) struct LocalGamePlugin;
 
@@ -55,10 +60,8 @@ pub(super) enum LocalControl {
 #[derive(Resource)]
 pub(super) struct LocalPlayer {
     pub(super) id: PlayerId,
-    pub(super) name: String,
 }
 
-#[derive(Resource)]
 pub(super) enum LocalLogin {
     Profile { id: LauncherEntryId, name: String },
     Root,
@@ -103,17 +106,16 @@ impl Plugin for LocalGamePlugin {
             .insert_resource(bindings)
             .add_plugins((
                 PhysicsPlugins::default(),
+                LifeRuntimePlugin::default(),
                 CreatureMotionPlugin,
                 ControllerLifecyclePlugin,
                 LocalCoordinateServerPlugin::default(),
                 WorldInteractionPlugin::new(WorldInteractionRuntimeBudgets::new(edits, physics)),
                 EnhancedInputPlugin,
             ))
+            .add_observer(retire_debug_bodies_with_player)
             .add_input_context::<LocalCharacter>()
-            .add_systems(
-                OnEnter(LocalScreen::Game),
-                (start_local_player, start_local_terrain),
-            )
+            .add_systems(OnEnter(LocalScreen::Game), start_local_terrain)
             .add_systems(
                 OnExit(LocalScreen::Game),
                 (stop_local_player, stop_local_game),
@@ -131,7 +133,7 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 Update,
-                (follow_terrain, spawn_character)
+                (follow_terrain, activate_local_execution_body)
                     .chain()
                     .before(LocalCoordinateServerSet::Prepare)
                     .run_if(in_state(LocalScreen::Game)),
@@ -152,17 +154,23 @@ impl Plugin for LocalGamePlugin {
     }
 }
 
-pub(super) fn start_local_player(world: &mut World) {
-    let login = world
-        .remove_resource::<LocalLogin>()
-        .expect("local play requires a login");
+pub(super) fn start_local_player(world: &mut World, save_id: LauncherEntryId, login: LocalLogin) {
     let (uuid, name) = match login {
-        LocalLogin::Profile { id, name } => (id.to_string(), name),
-        LocalLogin::Root => (LOCAL_ROOT_UUID.to_string(), LOCAL_ROOT_NAME.to_owned()),
+        LocalLogin::Profile { id, name } => (Uuid::from(id), name),
+        LocalLogin::Root => (LOCAL_ROOT_UUID, LOCAL_ROOT_NAME.to_owned()),
     };
-    let key = PlayerKey::new(uuid).expect("non-empty local player UUID");
-    let id = find_or_create_player(world, key);
-    world.insert_resource(LocalPlayer { id, name });
+    load_saved_player_data(save_id, uuid);
+    let id = spawn_player(world, name).expect("allocate a local runtime player ID");
+    let owner = world
+        .resource::<PlayerRegistry>()
+        .player_entity(id)
+        .expect("the new player is registered");
+    create_debug_join_bodies(world, owner);
+    world.insert_resource(LocalPlayer { id });
+}
+
+fn load_saved_player_data(_save_id: LauncherEntryId, _player_uuid: Uuid) {
+    // Intentionally empty until save-backed player storage exists.
 }
 
 fn stop_local_player(world: &mut World) {
@@ -170,8 +178,9 @@ fn stop_local_player(world: &mut World) {
         .remove_resource::<LocalPlayer>()
         .expect("active local player");
     if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.id) {
-        // The Controller lifecycle observer removes the registry entry and releases any controls.
+        // Despawning releases controls, unregisters the Player, and retires the debug Bodies.
         world.despawn(entity);
+        world.flush();
     }
 }
 
@@ -265,9 +274,13 @@ fn follow_terrain(
     }
 }
 
-fn spawn_character(
+fn activate_local_execution_body(
     mut commands: Commands,
     mut control: ResMut<LocalControl>,
+    player: Res<LocalPlayer>,
+    registry: Res<PlayerRegistry>,
+    owned: Query<&DebugJoinBodies>,
+    instances: LifeInstances,
     terrain: Res<LocalTerrain>,
     demands: LocalPhysicsDemands,
     spatial: SpatialQuery,
@@ -301,17 +314,21 @@ fn spawn_character(
         return;
     }
 
+    let owner = registry
+        .player_entity(player.id)
+        .expect("active local player");
+    let bodies = owned.get(owner).expect("local player's debug bodies");
+    let character = instances
+        .resolve_body(bodies.execution)
+        .expect("local player's live execution body");
     let prototype = TestExecutionBodyPrototype::default();
-    let character = commands
-        .spawn((
-            Name::new("Local Character"),
-            LocalCharacter,
-            LocalIntent::default(),
-            ContextActivity::<LocalCharacter>::INACTIVE,
-            DespawnOnExit(LocalScreen::Game),
-            prototype.materialize_runtime(position, EnvironmentSample::default()),
-        ))
-        .id();
+    commands.entity(character).insert((
+        Name::new("Local Character"),
+        LocalCharacter,
+        LocalIntent::default(),
+        ContextActivity::<LocalCharacter>::INACTIVE,
+        prototype.materialize_runtime(position, EnvironmentSample::default()),
+    ));
     bindings.attach(&mut commands, character);
     commands.spawn((
         Name::new("Local First-Person View"),

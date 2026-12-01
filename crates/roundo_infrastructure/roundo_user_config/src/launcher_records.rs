@@ -30,6 +30,12 @@ impl TryFrom<String> for LauncherEntryId {
     }
 }
 
+impl From<LauncherEntryId> for Uuid {
+    fn from(id: LauncherEntryId) -> Self {
+        id.0
+    }
+}
+
 impl From<LauncherEntryId> for String {
     fn from(id: LauncherEntryId) -> Self {
         id.to_string()

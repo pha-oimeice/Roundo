@@ -1,51 +1,24 @@
 //! World-local Player identities and Controller Access.
 
-use bevy::prelude::{Component, Entity, Resource, World};
+use bevy::{
+    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    prelude::{Component, Entity, Resource, World},
+};
 use roundo_contracts::{ControllerAccessLevel, ControllerId, PlayerId};
+use roundo_toolbox::id_generator::IdGenerator;
 use std::collections::HashMap;
 
-/// Non-empty key for finding a local Player.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct PlayerKey(String);
-
-impl PlayerKey {
-    /// Creates a non-empty opaque identity key.
-    pub fn new(value: impl Into<String>) -> Result<Self, IdentityKeyError> {
-        let value = value.into();
-        if value.is_empty() {
-            return Err(IdentityKeyError::Empty);
-        }
-        Ok(Self(value))
-    }
-}
-
-/// Invalid external identity-key input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum IdentityKeyError {
-    Empty,
-}
-
-/// One authoritative, non-spatial game-world identity and its Controller Access truth.
-///
-/// Each value belongs to exactly one ECS entity. [`PlayerRegistry`] owns the
-/// identity-to-entity index, while this component owns the Player's mutable
-/// domain data without requiring a `Transform` or Presence projection.
+/// One live, world-local player instance. Save identities are not registered here.
 #[derive(Component, Debug, Eq, PartialEq)]
+#[component(on_discard = unregister_player)]
 pub struct Player {
     id: PlayerId,
+    pub name: String,
     controller_access: HashMap<ControllerId, ControllerAccessLevel>,
     access_revision: HashMap<ControllerId, Option<u64>>,
 }
 
 impl Player {
-    fn new(id: PlayerId) -> Self {
-        Self {
-            id,
-            controller_access: HashMap::new(),
-            access_revision: HashMap::new(),
-        }
-    }
-
     pub fn id(&self) -> PlayerId {
         self.id
     }
@@ -102,70 +75,65 @@ impl Player {
 
 #[derive(Resource, Debug)]
 pub struct PlayerRegistry {
-    next_player_id: u64,
+    ids: IdGenerator<u64>,
     entities_by_id: HashMap<PlayerId, Entity>,
-    players_by_identity: HashMap<PlayerKey, PlayerId>,
 }
 
 impl Default for PlayerRegistry {
     fn default() -> Self {
         Self {
-            next_player_id: 1,
+            ids: IdGenerator::new(1),
             entities_by_id: HashMap::new(),
-            players_by_identity: HashMap::new(),
         }
     }
 }
 
 impl PlayerRegistry {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Returns the authoritative ECS entity for one live Player identity.
+    /// Returns the authoritative ECS entity for one live Player instance.
     pub fn player_entity(&self, player_id: PlayerId) -> Option<Entity> {
         self.entities_by_id.get(&player_id).copied()
     }
+}
 
-    /// Removes every registry association for an ECS entity whose `Player`
-    /// component is being removed.
-    pub fn remove_player_entity(&mut self, entity: Entity) -> Option<PlayerId> {
-        let player_id = self
-            .entities_by_id
-            .iter()
-            .find_map(|(&id, &candidate)| (candidate == entity).then_some(id))?;
-        self.entities_by_id.remove(&player_id);
-        self.players_by_identity
-            .retain(|_, candidate| *candidate != player_id);
-        Some(player_id)
+fn unregister_player(mut world: DeferredWorld, context: HookContext) {
+    let Some(player) = world.get::<Player>(context.entity) else {
+        return;
+    };
+    let id = player.id;
+    if let Some(mut registry) = world.get_resource_mut::<PlayerRegistry>()
+        && registry.player_entity(id) == Some(context.entity)
+    {
+        registry.entities_by_id.remove(&id);
     }
 }
 
-/// Resolves one local key to its stable in-process Player, atomically
-/// spawning the authoritative non-spatial ECS entity on first use.
-///
-/// This exclusive-World interface keeps identity allocation, ECS creation, and
-/// registry publication in one module so callers cannot register an arbitrary
-/// entity as a Player. It initializes the in-memory registry lazily.
-pub fn find_or_create_player(world: &mut World, identity: PlayerKey) -> PlayerId {
-    world.init_resource::<PlayerRegistry>();
-    if let Some(&player_id) = world
-        .resource::<PlayerRegistry>()
-        .players_by_identity
-        .get(&identity)
-    {
-        return player_id;
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpawnPlayerError {
+    IdExhausted,
+}
 
-    let player_id = {
-        let mut registry = world.resource_mut::<PlayerRegistry>();
-        let player_id = PlayerId(registry.next_player_id);
-        registry.next_player_id = registry.next_player_id.saturating_add(1);
-        player_id
-    };
-    let entity = world.spawn(Player::new(player_id)).id();
-    let mut registry = world.resource_mut::<PlayerRegistry>();
-    registry.entities_by_id.insert(player_id, entity);
-    registry.players_by_identity.insert(identity, player_id);
-    player_id
+/// Creates a fresh instance; retired IDs are never issued again in this World.
+/// If allocation fails, no Player entity is created.
+pub fn spawn_player(world: &mut World, name: String) -> Result<PlayerId, SpawnPlayerError> {
+    world.init_resource::<PlayerRegistry>();
+    let id = PlayerId(
+        world
+            .resource_mut::<PlayerRegistry>()
+            .ids
+            .get_next()
+            .ok_or(SpawnPlayerError::IdExhausted)?,
+    );
+    let entity = world
+        .spawn(Player {
+            id,
+            name,
+            controller_access: HashMap::new(),
+            access_revision: HashMap::new(),
+        })
+        .id();
+    world
+        .resource_mut::<PlayerRegistry>()
+        .entities_by_id
+        .insert(id, entity);
+    Ok(id)
 }
