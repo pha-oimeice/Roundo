@@ -1,9 +1,9 @@
 use super::{
     LauncherFont,
     directory::{
-        DirectoryFeedback, DirectoryKind, directory_row_action_scene, directory_row_details_scene,
-        directory_row_scene, directory_row_title_scene, directory_scene,
-        sync_directory_row_visibility,
+        DirectoryFeedback, DirectoryKind, directory_detail_button_scene,
+        directory_row_action_scene, directory_row_details_scene, directory_row_scene,
+        directory_row_title_scene, directory_scene, sync_directory_row_visibility,
     },
     form::{TextField, close_directory_form},
     highlight::set_button_enabled,
@@ -12,9 +12,12 @@ use super::{
 };
 use bevy::{
     camera::visibility::VisibilitySystems,
-    ecs::template::FromTemplate,
-    feathers::{controls::FeathersButton, display::caption},
-    input_focus::{FocusLost, InputFocus},
+    ecs::{system::SystemParam, template::FromTemplate},
+    feathers::{
+        controls::{ButtonVariant, FeathersButton},
+        display::caption,
+    },
+    input_focus::{FocusCause, FocusLost, InputFocus},
     prelude::*,
     scene::Scene,
     text::{EditableText, TextEditChange},
@@ -28,17 +31,20 @@ const PROFILE_NAME: TextField = TextField {
     required: true,
 };
 const HIDDEN_UUID: &str = "UUID: click to reveal";
+pub(super) const GUEST_NAME: &str = "Guest";
 
 pub(super) struct ProfilesPlugin;
 
 impl Plugin for ProfilesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SelectedProfile>()
-            .add_systems(Update, (filter_profiles, sync_profile_selection))
-            .add_systems(
-                PostUpdate,
-                hide_closed_uuids.after(VisibilitySystems::VisibilityPropagate),
-            );
+        app.add_systems(
+            Update,
+            (filter_profiles, sync_profile_selection, sync_selected_name),
+        )
+        .add_systems(
+            PostUpdate,
+            hide_closed_uuids.after(VisibilitySystems::VisibilityPropagate),
+        );
     }
 }
 
@@ -63,8 +69,27 @@ struct ProfileName;
 #[derive(Clone, Component, Default)]
 struct SubmitProfile;
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 struct SelectedProfile(Option<LauncherEntryId>);
+
+#[derive(SystemParam)]
+pub(super) struct SelectedProfileIdentity<'w, 's> {
+    selected: Res<'w, SelectedProfile>,
+    rows: Query<'w, 's, &'static ProfileRow>,
+}
+
+impl SelectedProfileIdentity<'_, '_> {
+    pub(super) fn resolve(&self) -> Option<(LauncherEntryId, &str)> {
+        let id = self.selected.0?;
+        self.rows
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| (id, row.record.name.as_str()))
+    }
+}
+
+#[derive(Clone, Component, Default)]
+pub(super) struct SelectedProfileName;
 
 #[derive(Clone, Component)]
 struct ProfileRow {
@@ -77,6 +102,9 @@ struct ProfileTitle(Entity);
 
 #[derive(Component, FromTemplate)]
 struct ProfileRename(Entity);
+
+#[derive(Component, FromTemplate)]
+struct DeleteProfile(Entity);
 
 #[derive(Component, FromTemplate)]
 struct SelectProfile {
@@ -93,10 +121,16 @@ struct RevealUuid {
 #[derive(Component, FromTemplate)]
 struct UuidLabel(Entity);
 
-pub(super) fn profile_list_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
-    let rows = ConfigDirectory::executable()
-        .load_launcher_entries::<ProfileRecord>()
-        .unwrap_or_else(|error| panic!("{error}"))
+pub(super) fn profile_list_scene(
+    world: &mut World,
+    font: Handle<Font>,
+    emoji: Handle<Font>,
+) -> impl Scene + use<> {
+    let (profiles, selected) = ConfigDirectory::executable()
+        .load_profiles()
+        .unwrap_or_else(|error| panic!("{error}"));
+    world.insert_resource(SelectedProfile(selected));
+    let rows = profiles
         .into_iter()
         .map(|(id, profile)| profile_row_scene(font.clone(), id, profile))
         .collect::<Vec<_>>();
@@ -233,7 +267,7 @@ fn profile_row_scene(
                 @directory_row_action_scene()
                 Node { min_width: px(88) }
                 SelectProfile { row: #ProfileRow, label: #SelectCaption }
-                on(select_profile)
+                on(toggle_profile_selection)
                 Children [ #SelectCaption @caption("Select") Pickable::IGNORE ]
             ]
             --
@@ -252,36 +286,82 @@ fn profile_row_scene(
                 on(toggle_uuid)
                 Children [
                     #UuidLabel
-                    @launcher_label_with_font(font, HIDDEN_UUID, 14.0)
+                    @launcher_label_with_font(font.clone(), HIDDEN_UUID, 14.0)
                     TextLayout { linebreak: LineBreak::AnyCharacter }
                     Pickable::IGNORE
                 ]
+                --
+                @directory_detail_button_scene(font.clone(), "Delete", ButtonVariant::Normal)
+                DeleteProfile(#ProfileRow)
+                on(delete_profile)
             ]
         ]
     }
 }
 
-fn select_profile(
+fn toggle_profile_selection(
     event: On<Activate>,
     buttons: Query<&SelectProfile>,
     rows: Query<(&ProfileRow, &InheritedVisibility)>,
     mut selected: ResMut<SelectedProfile>,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
     let button = buttons.get(event.entity).expect("select profile button");
     let (row, visibility) = rows.get(button.row).expect("profile row");
-    if visibility.get() && selected.0 != Some(row.id) {
-        selected.0 = Some(row.id);
+    if !visibility.get() {
+        return;
+    }
+    match ConfigDirectory::executable().toggle_profile_selection(row.id, selected.0) {
+        Ok(selection) => {
+            selected.0 = selection;
+            feedback.clear(DirectoryKind::Profile);
+        }
+        Err(error) => feedback.report(DirectoryKind::Profile, error),
+    }
+}
+
+fn delete_profile(
+    event: On<Activate>,
+    buttons: Query<&DeleteProfile>,
+    rows: Query<&ProfileRow>,
+    add: Single<Entity, With<AddProfile>>,
+    mut selected: ResMut<SelectedProfile>,
+    mut feedback: ResMut<DirectoryFeedback>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    let row = buttons.get(event.entity).expect("delete profile button").0;
+    let Ok(profile) = rows.get(row) else { return };
+    if let Err(error) =
+        ConfigDirectory::executable().remove_launcher_entry::<ProfileRecord>(profile.id)
+    {
+        return feedback.report(DirectoryKind::Profile, error);
+    }
+    if selected.0 == Some(profile.id) {
+        selected.0 = None;
+    }
+    feedback.clear(DirectoryKind::Profile);
+    focus.set(*add, FocusCause::Auto);
+    commands.entity(row).try_despawn();
+}
+
+fn sync_selected_name(
+    profile: SelectedProfileIdentity,
+    mut label: Single<&mut Text, With<SelectedProfileName>>,
+) {
+    let name = profile.resolve().map_or(GUEST_NAME, |(_, name)| name);
+    if label.0 != name {
+        label.0 = name.to_owned();
     }
 }
 
 fn sync_profile_selection(
     selected: Res<SelectedProfile>,
-    buttons: Query<(Entity, Ref<SelectProfile>, Has<InteractionDisabled>)>,
+    mut buttons: Query<(Ref<SelectProfile>, &mut ButtonVariant)>,
     rows: Query<&ProfileRow>,
     mut labels: Query<&mut Text>,
-    mut commands: Commands,
 ) {
-    for (entity, button, disabled) in &buttons {
+    for (button, mut variant) in &mut buttons {
         if !selected.is_changed() && !button.is_added() {
             continue;
         }
@@ -291,7 +371,11 @@ fn sync_profile_selection(
             .get_mut(button.label)
             .expect("select profile caption")
             .0 = if is_selected { "Selected" } else { "Select" }.into();
-        set_button_enabled(&mut commands, entity, disabled, !is_selected);
+        variant.set_if_neq(if is_selected {
+            ButtonVariant::Normal
+        } else {
+            ButtonVariant::Primary
+        });
     }
 }
 

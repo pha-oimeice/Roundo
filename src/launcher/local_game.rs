@@ -16,6 +16,7 @@ use roundo_creature::{
     GazeAction, GazeOrientation, GroundLocomotion, KinematicVelocity, MovementAction,
     TestExecutionBodyPrototype,
 };
+use roundo_infrastructure::user_config::LauncherEntryId;
 use roundo_local_coordinate::{
     CHUNK_EDGE_LENGTH, CoordinateIncarnation, LocalCoordinateServerPlugin,
     LocalCoordinateServerSet, LocalPhysicsDemands, PcgLocalCoordinate, PcgRenderView,
@@ -24,6 +25,7 @@ use roundo_local_coordinate::{
 };
 use roundo_player::{PlayerKey, PlayerRegistry, find_or_create_player};
 use roundo_rendering::DebugCamera;
+use uuid::Uuid;
 
 use super::{
     config_store::ClientConfigStore,
@@ -51,7 +53,19 @@ pub(super) enum LocalControl {
 }
 
 #[derive(Resource)]
-pub(super) struct LocalPlayer(pub(super) PlayerId);
+pub(super) struct LocalPlayer {
+    pub(super) id: PlayerId,
+    pub(super) name: String,
+}
+
+#[derive(Resource)]
+pub(super) enum LocalLogin {
+    Profile { id: LauncherEntryId, name: String },
+    Root,
+}
+
+const LOCAL_ROOT_UUID: Uuid = Uuid::nil();
+const LOCAL_ROOT_NAME: &str = "root";
 
 #[derive(Component)]
 struct LocalView;
@@ -138,23 +152,24 @@ impl Plugin for LocalGamePlugin {
     }
 }
 
-fn start_local_player(world: &mut World) {
-    let window = world
-        .query_filtered::<Entity, With<PrimaryWindow>>()
-        .single(world)
-        .expect("local play has a primary window");
-    // This trusted input endpoint identifies a temporary local Player, not a save or account.
-    let key = PlayerKey::new(format!("roundo.launcher.local/{}", window.to_bits()))
-        .expect("non-empty local player key");
-    let player = find_or_create_player(world, key);
-    world.insert_resource(LocalPlayer(player));
+pub(super) fn start_local_player(world: &mut World) {
+    let login = world
+        .remove_resource::<LocalLogin>()
+        .expect("local play requires a login");
+    let (uuid, name) = match login {
+        LocalLogin::Profile { id, name } => (id.to_string(), name),
+        LocalLogin::Root => (LOCAL_ROOT_UUID.to_string(), LOCAL_ROOT_NAME.to_owned()),
+    };
+    let key = PlayerKey::new(uuid).expect("non-empty local player UUID");
+    let id = find_or_create_player(world, key);
+    world.insert_resource(LocalPlayer { id, name });
 }
 
 fn stop_local_player(world: &mut World) {
     let player = world
         .remove_resource::<LocalPlayer>()
         .expect("active local player");
-    if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.0) {
+    if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.id) {
         // The Controller lifecycle observer removes the registry entry and releases any controls.
         world.despawn(entity);
     }

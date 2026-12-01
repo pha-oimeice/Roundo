@@ -16,6 +16,7 @@ roundo_local_coordinate.workspace = true
 roundo_marionette.workspace = true
 roundo_player.workspace = true
 roundo_rendering.workspace = true
+uuid.workspace = true
 
 [features]
 dev = ["bevy/debug", "bevy/file_watcher"]

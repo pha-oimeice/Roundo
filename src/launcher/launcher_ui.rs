@@ -29,6 +29,7 @@ use bevy::{
     prelude::*,
     scene::{Scene, SceneList},
     text::{EditableText, EditableTextSystems, FontSourceTemplate, Underline},
+    ui::UiTransform,
     ui_widgets::{
         Activate, Button, ControlOrientation, RequestClose, ScrollArea, ScrollIntoView,
         SelectedTab, Tab, TabActivation, TabList, ValueChange,
@@ -167,7 +168,7 @@ fn spawn_launcher_main_menu(world: &mut World) {
     let emoji_font = load_bundled_font(world, "fonts/NotoEmoji[wght].ttf");
     world.insert_resource(MenuEmojiFont(emoji_font.clone()));
     let start = launcher_start_tabs_scene(&font, &emoji_font);
-    let profiles = profiles::profile_list_scene(font.clone(), emoji_font.clone());
+    let profiles = profiles::profile_list_scene(world, font.clone(), emoji_font.clone());
     let options = option_window_scene(
         world.resource::<ClientConfigStore>().settings(),
         &font,
@@ -445,7 +446,7 @@ fn option_window_scene(
                 Children [ @{tabs} ]
             ]
             --
-            @launcher_sidebar_scene(font, bsn_list! {})
+            @launcher_sidebar_scene(font, bsn_list! {}, bsn_list! {})
             OptionLauncherSpacer
             Visibility::Hidden
             Pickable::IGNORE
@@ -634,7 +635,11 @@ fn vertical_scrollbar_scene(target: EntityTemplate) -> impl Scene {
     }
 }
 
-fn launcher_sidebar_scene(font: Handle<Font>, contents: impl SceneList) -> impl Scene {
+fn launcher_sidebar_scene(
+    font: Handle<Font>,
+    subtitle: impl SceneList,
+    contents: impl SceneList,
+) -> impl Scene {
     bsn! {
         // Keep the title's intrinsic width plus padding, regardless of window width.
         Node {
@@ -643,9 +648,17 @@ fn launcher_sidebar_scene(font: Handle<Font>, contents: impl SceneList) -> impl 
             padding: {UiRect { bottom: px(82), ..UiRect::all(LAUNCHER_SIDEBAR_INSET) }},
         }
         Children [
-            Node { height: percent(40), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            Node { height: percent(40), flex_direction: FlexDirection::Column, justify_content: JustifyContent::Center }
             Pickable::IGNORE
-            Children [ @list_label(font, "Roundo", ROUNDO_TITLE_FONT_SIZE_PX) ]
+            Children [
+                Node { justify_content: JustifyContent::Center }
+                Pickable::IGNORE
+                Children [
+                    @list_label(font, "Roundo", ROUNDO_TITLE_FONT_SIZE_PX)
+                    --
+                    {subtitle}
+                ]
+            ]
             --
             {contents}
         ]
@@ -679,9 +692,44 @@ fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font
             on(open_quit_confirmation)
         ]
     };
+    let subtitle = bsn_list! { @launcher_profile_name_scene(font.clone()) };
     bsn! {
-        @launcher_sidebar_scene(font, toolbar)
+        @launcher_sidebar_scene(font, subtitle, toolbar)
         BackgroundColor(SIDEBAR)
+    }
+}
+
+fn launcher_profile_name_scene(font: Handle<Font>) -> impl Scene {
+    // Noto Sans SC only has an upright face in the bundle. UiTransform has no shear,
+    // so compose two centered transforms whose product is the horizontal oblique shear.
+    let shear = -12.0_f32.to_radians().tan();
+    let left_rotation = 0.5 * (2.0 * shear).atan2(shear * shear);
+    let right_rotation = -0.5 * (2.0 * shear).atan2(-shear * shear);
+    let stretch = (shear.abs() * 0.5).hypot(1.0) + shear.abs() * 0.5;
+    let outer = UiTransform {
+        rotation: Rot2::radians(left_rotation),
+        scale: Vec2::new(stretch, stretch.recip()),
+        ..Default::default()
+    };
+    let inner = UiTransform::from_rotation(Rot2::radians(right_rotation));
+    bsn! {
+        Node {
+            position_type: PositionType::Absolute, top: percent(100), left: px(0), right: px(0),
+            flex_direction: FlexDirection::Column, padding: {UiRect::top(px(6))},
+        }
+        Pickable::IGNORE
+        Children [
+            Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Stretch }
+            Pickable::IGNORE
+            outer
+            Children [
+                @launcher_label_with_font(font, profiles::GUEST_NAME, 20.0)
+                profiles::SelectedProfileName
+                TextLayout { justify: Justify::Center, linebreak: LineBreak::AnyCharacter }
+                Pickable::IGNORE
+                inner
+            ]
+        ]
     }
 }
 

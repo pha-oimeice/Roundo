@@ -1,8 +1,4 @@
-use bevy::{
-    feathers::{theme::ThemeTextColor, tokens},
-    prelude::*,
-    scene::Scene,
-};
+use bevy::{prelude::*, scene::Scene};
 use roundo_controller::ControllableIntentBodies;
 use roundo_creature::IntentBodyId;
 
@@ -24,10 +20,10 @@ pub(super) struct AvatarRowsCache {
     entries: Vec<(IntentBodyId, Entity, String)>,
 }
 
-pub(super) fn page_scene(font: Handle<Font>) -> impl Scene {
+pub(super) fn page_scene(font: Handle<Font>, player_name: String) -> impl Scene {
     let panel = body_panel_scene(
         font,
-        "Controllable Intent Bodies",
+        player_name,
         bsn_list! {
             AvatarRows
             Node { flex_direction: FlexDirection::Column, row_gap: px(6), flex_shrink: 0.0 }
@@ -58,7 +54,7 @@ pub(super) fn sync_intent_bodies(
     }
 
     let mut entries: Vec<_> = access
-        .for_player(player.0)
+        .for_player(player.id)
         .map(|body| {
             let (&id, name) = bodies.get(body).expect("authorized intent body");
             let label = match name {
@@ -74,21 +70,10 @@ pub(super) fn sync_intent_bodies(
     }
 
     commands.entity(*rows).despawn_related::<Children>();
-    if entries.is_empty() {
-        let font = font.0.clone();
+    for (_, _, label) in &entries {
         commands
-            .spawn_scene(bsn! {
-                @launcher_label_with_font(font, "No controllable intent bodies.", 16.0)
-                ThemeTextColor(tokens::TEXT_DIM)
-                Pickable::IGNORE
-            })
+            .spawn_scene(intent_body_row_scene(font.0.clone(), label.clone()))
             .insert(ChildOf(*rows));
-    } else {
-        for (_, _, label) in &entries {
-            commands
-                .spawn_scene(intent_body_row_scene(font.0.clone(), label.clone()))
-                .insert(ChildOf(*rows));
-        }
     }
     cache.container = Some(*rows);
     cache.entries = entries;

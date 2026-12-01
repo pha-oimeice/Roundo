@@ -70,6 +70,7 @@ mod private {
 
     pub trait Schema {
         const PATH: &'static str;
+        const SUPPORTS_SELECTION: bool = false;
         fn validate(&self) -> Result<(), &'static str>;
     }
 
@@ -83,6 +84,7 @@ mod private {
 
     impl Schema for ProfileRecord {
         const PATH: &'static str = "client/profiles.toml";
+        const SUPPORTS_SELECTION: bool = true;
 
         fn validate(&self) -> Result<(), &'static str> {
             require_text(&self.name, "profile name must not be empty")
@@ -110,6 +112,8 @@ mod private {
 #[derive(Serialize, Deserialize)]
 #[serde(bound(deserialize = "T: DeserializeOwned"))]
 struct RecordDocument<T: LauncherRecord> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected: Option<LauncherEntryId>,
     #[serde(default)]
     entries: BTreeMap<LauncherEntryId, T>,
 }
@@ -117,6 +121,37 @@ struct RecordDocument<T: LauncherRecord> {
 impl<T: LauncherRecord> ReadConfig for RecordDocument<T> {}
 
 impl ConfigDirectory {
+    pub fn load_profiles(
+        &self,
+    ) -> Result<
+        (
+            BTreeMap<LauncherEntryId, ProfileRecord>,
+            Option<LauncherEntryId>,
+        ),
+        String,
+    > {
+        let (document, profiles) = self.open_launcher_entries::<ProfileRecord>()?;
+        document.initialize_if_missing(&profiles)?;
+        Ok((profiles.entries, profiles.selected))
+    }
+
+    pub fn toggle_profile_selection(
+        &self,
+        id: LauncherEntryId,
+        expected: Option<LauncherEntryId>,
+    ) -> Result<Option<LauncherEntryId>, String> {
+        self.edit_launcher_entries::<ProfileRecord, _>(|profiles| {
+            if !profiles.entries.contains_key(&id) {
+                return Err(format!("profile `{id}` no longer exists"));
+            }
+            if profiles.selected != expected {
+                return Err("selected profile changed on disk; reopen the launcher before changing it".into());
+            }
+            profiles.selected = (expected != Some(id)).then_some(id);
+            Ok(profiles.selected)
+        })
+    }
+
     /// Initializes an empty directory if the document is missing. Invalid records are not skipped.
     pub fn load_launcher_entries<T: LauncherRecord>(
         &self,
@@ -131,8 +166,8 @@ impl ConfigDirectory {
         record: T,
     ) -> Result<LauncherEntryId, String> {
         let id = LauncherEntryId(Uuid::new_v4());
-        self.edit_launcher_entries::<T, _>(|entries| {
-            match entries.entry(id) {
+        self.edit_launcher_entries::<T, _>(|records| {
+            match records.entries.entry(id) {
                 Entry::Vacant(entry) => {
                     entry.insert(record);
                 }
@@ -148,8 +183,9 @@ impl ConfigDirectory {
         id: LauncherEntryId,
         edit: impl FnOnce(&mut T) -> Result<(), String>,
     ) -> Result<T, String> {
-        self.edit_launcher_entries::<T, _>(|entries| {
-            let record = entries
+        self.edit_launcher_entries::<T, _>(|records| {
+            let record = records
+                .entries
                 .get_mut(&id)
                 .ok_or_else(|| format!("record `{id}` no longer exists"))?;
             edit(record)?;
@@ -161,10 +197,14 @@ impl ConfigDirectory {
         &self,
         id: LauncherEntryId,
     ) -> Result<(), String> {
-        self.edit_launcher_entries::<T, _>(|entries| {
-            entries
+        self.edit_launcher_entries::<T, _>(|records| {
+            records
+                .entries
                 .remove(&id)
                 .ok_or_else(|| format!("record `{id}` no longer exists"))?;
+            if records.selected == Some(id) {
+                records.selected = None;
+            }
             Ok(())
         })
     }
@@ -183,6 +223,14 @@ impl ConfigDirectory {
         &self,
         records: &RecordDocument<T>,
     ) -> Result<(), String> {
+        if let Some(id) = records.selected
+            && (!T::SUPPORTS_SELECTION || !records.entries.contains_key(&id))
+        {
+            return Err(format!(
+                "invalid {} selection `{id}`",
+                self.root.join(T::PATH).display()
+            ));
+        }
         for (id, record) in &records.entries {
             record.validate().map_err(|message| {
                 format!(
@@ -196,18 +244,16 @@ impl ConfigDirectory {
 
     fn edit_launcher_entries<T: LauncherRecord, R>(
         &self,
-        edit: impl FnOnce(&mut BTreeMap<LauncherEntryId, T>) -> Result<R, String>,
+        edit: impl FnOnce(&mut RecordDocument<T>) -> Result<R, String>,
     ) -> Result<R, String> {
         let (mut document, mut records) = self.open_launcher_entries::<T>()?;
-        let result = edit(&mut records.entries).map_err(|error| {
+        let result = edit(&mut records).map_err(|error| {
             format!("cannot edit {}: {error}", self.root.join(T::PATH).display())
         })?;
         self.validate_launcher_entries(&records)?;
-        document
-            .update(&records, Some("entries"))
-            .map_err(|error| {
-                format!("cannot edit {}: {error}", self.root.join(T::PATH).display())
-            })?;
+        document.update(&records, None).map_err(|error| {
+            format!("cannot edit {}: {error}", self.root.join(T::PATH).display())
+        })?;
         document.save::<RecordDocument<T>>()?;
         Ok(result)
     }

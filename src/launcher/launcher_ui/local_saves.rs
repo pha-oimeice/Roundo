@@ -1,20 +1,25 @@
-use super::super::local_game::{LocalControl, LocalScreen};
+use super::super::local_game::{LocalControl, LocalLogin, LocalScreen};
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
     directory::{
-        DirectoryFeedback, DirectoryIndicator, DirectoryKind, directory_row_action_scene,
-        directory_row_details_scene, directory_row_scene, directory_row_title_scene,
-        directory_scene, sync_directory_row_visibility,
+        DirectoryFeedback, DirectoryIndicator, DirectoryKind, directory_detail_button_scene,
+        directory_row_action_scene, directory_row_details_scene, directory_row_scene,
+        directory_row_title_scene, directory_scene, sync_directory_row_visibility,
     },
     form::{TextField, close_directory_form},
     highlight::set_button_enabled,
     launcher_label_with_font,
+    profiles::SelectedProfileIdentity,
     search::{SearchQuery, search_field_scene},
 };
 use bevy::{
     app::{AppExit, OnAppExitSystems},
     ecs::template::FromTemplate,
-    feathers::{controls::FeathersButton, display::caption, font_styles::InheritableFont},
+    feathers::{
+        controls::{ButtonVariant, FeathersButton},
+        display::caption,
+        font_styles::InheritableFont,
+    },
     input_focus::{AutoFocus, FocusCause, FocusLost, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     scene::Scene,
@@ -96,6 +101,9 @@ struct CreateSaveButton;
 
 #[derive(Component, FromTemplate)]
 struct SaveRowAction(Entity);
+
+#[derive(Clone, Component, Default)]
+struct LoadAsRoot;
 
 #[derive(Clone, Component, Default)]
 struct LocalLoadingView;
@@ -320,11 +328,17 @@ fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
                 --
                 @launcher_label_with_font(font.clone(), "Size: Not available (no save file)", 16.0)
                 --
-                @FeathersButton { @caption: bsn! { @caption("Delete") } }
-                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                Node { align_self: AlignSelf::FlexEnd }
-                SaveRowAction(#SaveRow)
-                on(delete_save)
+                Node { justify_content: JustifyContent::FlexEnd, flex_wrap: FlexWrap::Wrap, column_gap: px(8), row_gap: px(8) }
+                Children [
+                    @directory_detail_button_scene(font.clone(), "Load as Root", ButtonVariant::Primary)
+                    SaveRowAction(#SaveRow)
+                    LoadAsRoot
+                    on(load_save)
+                    --
+                    @directory_detail_button_scene(font.clone(), "Delete", ButtonVariant::Normal)
+                    SaveRowAction(#SaveRow)
+                    on(delete_save)
+                ]
             ]
         ]
     }
@@ -381,19 +395,39 @@ fn delete_save(
 
 fn load_save(
     event: On<Activate>,
-    actions: Query<&SaveRowAction>,
+    actions: Query<(&SaveRowAction, Has<LoadAsRoot>, &InheritedVisibility)>,
     saves: Query<(), With<LocalSave>>,
+    profile: SelectedProfileIdentity,
     mut session: ResMut<LocalSession>,
     mut next: ResMut<NextState<LocalScreen>>,
+    mut feedback: ResMut<DirectoryFeedback>,
+    mut commands: Commands,
 ) {
-    let row = actions.get(event.entity).expect("load save button").0;
-    if session.0.is_none() && saves.contains(row) {
-        session.0 = Some(ActiveLocalSave {
-            row,
-            started_at: Instant::now(),
-        });
-        next.set(LocalScreen::Game);
+    let (action, as_root, visible) = actions.get(event.entity).expect("load save button");
+    let row = action.0;
+    if !visible.get() || session.0.is_some() || !saves.contains(row) {
+        return;
     }
+    let login = if as_root {
+        LocalLogin::Root
+    } else if let Some((id, name)) = profile.resolve() {
+        LocalLogin::Profile {
+            id,
+            name: name.to_owned(),
+        }
+    } else {
+        return feedback.report(
+            DirectoryKind::Local,
+            "Select a Profile before loading, or use Load as Root.".into(),
+        );
+    };
+    feedback.clear(DirectoryKind::Local);
+    commands.insert_resource(login);
+    session.0 = Some(ActiveLocalSave {
+        row,
+        started_at: Instant::now(),
+    });
+    next.set(LocalScreen::Game);
 }
 
 fn show_loading_view(

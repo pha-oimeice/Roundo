@@ -7,7 +7,7 @@ use bevy::{
     ui_widgets::Activate,
 };
 
-use super::super::local_game::{LocalControl, LocalScreen};
+use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen, start_local_player};
 use super::{
     BACKGROUND, LauncherFont, MenuEmojiFont, content_header_divider_scene,
     cursor_motion::CursorMotion,
@@ -27,7 +27,7 @@ pub(super) struct GameMenuPlugin;
 
 impl Plugin for GameMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
+        app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu.after(start_local_player))
             .add_systems(
                 Update,
                 (
@@ -65,9 +65,11 @@ fn spawn_game_menu(
     mut commands: Commands,
     font: Res<LauncherFont>,
     emoji_font: Res<MenuEmojiFont>,
+    player: Res<LocalPlayer>,
 ) {
     let font = font.0.clone();
     let emoji_font = emoji_font.0.clone();
+    let player_name = player.name.clone();
     let side = RailSide::Left;
     commands
         .spawn_scene(bsn! {
@@ -97,7 +99,7 @@ fn spawn_game_menu(
                 ]
                 --
                 #AvatarPage
-                @avatar::page_scene(font.clone())
+                @avatar::page_scene(font.clone(), player_name)
                 --
                 #IntentBodyPage
                 @placeholder_page_scene(font.clone(), INTENT_BODY)
@@ -114,7 +116,7 @@ fn spawn_game_menu(
 
 fn body_panel_scene(
     font: Handle<Font>,
-    title: &'static str,
+    title: impl Into<String>,
     contents: impl SceneList,
 ) -> impl Scene {
     bsn! {

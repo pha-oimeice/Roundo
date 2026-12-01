@@ -3,6 +3,7 @@ use bevy::{
     ecs::template::{EntityTemplate, FromTemplate},
     feathers::{
         controls::{ButtonVariant, FeathersButton},
+        display::caption,
         font_styles::InheritableFont,
     },
     input_focus::{FocusCause, InputFocus},
@@ -111,6 +112,18 @@ pub(super) fn directory_row_action_scene() -> impl Scene {
     bsn! {
         @FeathersButton { @variant: ButtonVariant::Primary }
         Node { min_width: px(76), min_height: px(36) }
+    }
+}
+
+pub(super) fn directory_detail_button_scene(
+    font: Handle<Font>,
+    title: &'static str,
+    variant: ButtonVariant,
+) -> impl Scene {
+    bsn! {
+        @FeathersButton { @caption: bsn! { @caption(title) }, @variant: variant }
+        InheritableFont { font: font, font_size: FontSize::Px(16.0) }
+        Node { align_self: AlignSelf::FlexEnd }
     }
 }
 
