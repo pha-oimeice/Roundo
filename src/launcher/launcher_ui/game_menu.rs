@@ -18,6 +18,7 @@ use super::{
 };
 
 mod avatar;
+mod life;
 mod owned_bodies;
 use owned_bodies::BodyKind;
 
@@ -32,6 +33,7 @@ impl Plugin for GameMenuPlugin {
                     back_from_game_menu,
                     sync_game_menu,
                     avatar::sync_intent_bodies,
+                    life::sync_lives,
                     owned_bodies::sync_owned_bodies,
                 )
                     .chain()
@@ -91,6 +93,10 @@ fn spawn_game_menu(
                     PageButton(#AvatarPage)
                     on(open_page)
                     --
+                    @menu_rail::button_scene(side, font.clone(), life::TITLE, menu_emoji_scene(emoji_font.clone(), "🌱", 27.0))
+                    PageButton(#LifePage)
+                    on(open_page)
+                    --
                     @menu_rail::button_scene(side, font.clone(), BodyKind::Intent.title(), menu_emoji_scene(emoji_font.clone(), "🧠", 27.0))
                     PageButton(#IntentBodyPage)
                     on(open_page)
@@ -106,6 +112,9 @@ fn spawn_game_menu(
                 --
                 #AvatarPage
                 @avatar::page_scene(font.clone(), player_name)
+                --
+                #LifePage
+                @life::page_scene(font.clone())
                 --
                 #IntentBodyPage
                 @owned_bodies::page_scene(font.clone(), BodyKind::Intent)
