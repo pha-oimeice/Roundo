@@ -10,6 +10,9 @@ use bevy::{
 
 use super::menu_emoji_scene;
 
+pub(super) const SEARCH_FIELD_WIDTH_PX: f32 = 240.0;
+const SEARCH_FIELD_HEIGHT_PX: f32 = 36.0;
+
 #[derive(Clone, Component, Default)]
 pub(super) struct SearchQuery(String);
 
@@ -37,7 +40,7 @@ pub(super) fn search_field_scene(
     bsn! {
         @FeathersTextInputContainer
         Node {
-            width: percent(100), min_width: px(0), max_width: px(420), height: px(36),
+            width: px(SEARCH_FIELD_WIDTH_PX), height: px(SEARCH_FIELD_HEIGHT_PX),
             flex_grow: 0.0, flex_shrink: 0.0, align_self: AlignSelf::FlexStart,
         }
         InheritableFont { font: font, font_size: FontSize::Px(16.0) }

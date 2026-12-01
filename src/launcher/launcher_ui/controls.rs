@@ -341,7 +341,7 @@ fn key_scene(font: Handle<Font>, key: PhysicalKey) -> impl Scene {
         BorderColor::all(DIVIDER)
         Children [
             Text({key.label.to_owned()})
-            TextFont { font: {FontSourceTemplate::Handle(font.into())}, font_size: FontSize::Px(10.0) }
+            TextFont { font: {FontSourceTemplate::Handle(font.into())}, font_size: FontSize::Px(12.0) }
             TextLayout::no_wrap()
             Pickable::IGNORE
             DeviceKeyLabel

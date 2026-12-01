@@ -6,12 +6,9 @@ use bevy::{
 use roundo_controller::ControllableIntentBodies;
 use roundo_creature::IntentBodyId;
 
-use super::{GameMenu, page_root_scene};
+use super::{GameMenu, body_panel_scene};
 use crate::launcher::{
-    launcher_ui::{
-        BACKGROUND, LauncherFont, SIDEBAR, content_header_divider_scene, launcher_label_with_font,
-        launcher_scroll_area_scene,
-    },
+    launcher_ui::{LauncherFont, SIDEBAR, launcher_label_with_font},
     local_game::{LocalControl, LocalPlayer},
 };
 
@@ -28,26 +25,17 @@ pub(super) struct AvatarRowsCache {
 }
 
 pub(super) fn page_scene(font: Handle<Font>) -> impl Scene {
+    let panel = body_panel_scene(
+        font,
+        "Controllable Intent Bodies",
+        bsn_list! {
+            AvatarRows
+            Node { flex_direction: FlexDirection::Column, row_gap: px(6), flex_shrink: 0.0 }
+        },
+    );
     bsn! {
-        @page_root_scene()
+        @{panel}
         AvatarPage
-        Node {
-            width: percent(30), flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column, row_gap: px(12),
-            margin: {UiRect::all(px(12))}, padding: {UiRect::all(px(16))},
-            border_radius: {BorderRadius::all(px(8))}, overflow: {Overflow::clip()},
-        }
-        BackgroundColor(BACKGROUND)
-        Children [
-            @launcher_label_with_font(font, "Controllable Intent Bodies", 20.0)
-            --
-            @content_header_divider_scene()
-            --
-            @launcher_scroll_area_scene(bsn_list! {
-                AvatarRows
-                Node { flex_direction: FlexDirection::Column, row_gap: px(6), flex_shrink: 0.0 }
-            })
-        ]
     }
 }
 

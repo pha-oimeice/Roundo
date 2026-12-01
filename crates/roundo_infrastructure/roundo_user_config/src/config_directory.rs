@@ -18,7 +18,7 @@ use std::{
 /// Paths supplied to `new` must be roots of this category directory layout.
 #[derive(Clone, Debug)]
 pub struct ConfigDirectory {
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 const CLIENT_UI_PATH: &str = "client/ui.toml";

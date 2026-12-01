@@ -58,6 +58,16 @@ impl ConfigDocument {
             .map_err(|error| format!("invalid configuration {}: {error}", self.path.display()))
     }
 
+    pub fn initialize_if_missing<T: ReadConfig>(mut self, initial: &T) -> Result<(), String> {
+        if self.source.is_some() {
+            return Ok(());
+        }
+        self.document = toml_edit::ser::to_document(initial).map_err(|error| {
+            format!("cannot initialize configuration {}: {error}", self.path.display())
+        })?;
+        self.save::<T>()
+    }
+
     /// Compare consumed values, not the original document: unknown fields must
     /// never be mistaken for removals, and unchanged defaults are not inserted.
     pub fn update<T: ReadConfig>(&mut self, next: &T, field: Option<&str>) -> Result<(), String> {

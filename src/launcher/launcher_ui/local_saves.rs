@@ -1,28 +1,30 @@
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
-    directory::{DirectoryDisclosure, directory_scene, toggle_directory_details},
-    form::TextField,
+    directory::{
+        DirectoryFeedback, DirectoryIndicator, DirectoryKind, directory_row_action_scene,
+        directory_row_details_scene, directory_row_scene, directory_row_title_scene,
+        directory_scene, sync_directory_row_visibility,
+    },
+    form::{TextField, close_directory_form},
     highlight::set_button_enabled,
     launcher_label_with_font,
     search::{SearchQuery, search_field_scene},
 };
 use bevy::{
+    app::{AppExit, OnAppExitSystems},
     ecs::template::FromTemplate,
-    feathers::{
-        controls::{ButtonVariant, FeathersButton, FeathersTextInput, FeathersTextInputContainer},
-        display::caption,
-        font_styles::InheritableFont,
-    },
-    input_focus::{AutoFocus, FocusCause, InputFocus, tab_navigation::TabGroup},
+    feathers::{controls::FeathersButton, display::caption, font_styles::InheritableFont},
+    input_focus::{AutoFocus, FocusCause, FocusLost, InputFocus, tab_navigation::TabGroup},
     prelude::*,
     scene::Scene,
-    text::{EditableText, TextEdit, TextEditChange},
+    text::{EditableText, TextEditChange},
     ui::InteractionDisabled,
     ui_widgets::Activate,
 };
 use chrono::{DateTime, Utc};
-use std::time::{Duration, Instant, SystemTime};
+use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, LocalSaveRecord};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SAVE_NAME: TextField = TextField {
     label: "Name",
@@ -43,17 +45,15 @@ impl Plugin for LocalSavesPlugin {
                 Update,
                 sync_loading_view.run_if(in_state(LocalScreen::Game)),
             )
-            .add_systems(OnExit(LocalScreen::Game), restore_launcher);
+            .add_systems(OnExit(LocalScreen::Game), restore_launcher)
+            .add_systems(Last, save_session_on_app_exit.in_set(OnAppExitSystems));
     }
 }
 
-// The launcher owns the in-memory rows, including while it is hidden in Game.
-// A row entity identifies an entry independently of its display name.
-#[derive(Component)]
+#[derive(Clone, Component)]
 struct LocalSave {
-    name: String,
-    created_at: SystemTime,
-    runtime: Duration,
+    id: LauncherEntryId,
+    record: LocalSaveRecord,
 }
 
 struct ActiveLocalSave {
@@ -74,13 +74,7 @@ struct SaveRowLabels {
 }
 
 #[derive(Component, FromTemplate)]
-struct RenameInput {
-    row: Entity,
-    button: Entity,
-}
-
-#[derive(Component, FromTemplate)]
-struct RenameButton(Entity);
+struct RenameInput(Entity);
 
 #[derive(Clone, Component, Default)]
 struct SaveList;
@@ -107,9 +101,16 @@ struct SaveRowAction(Entity);
 struct LocalLoadingView;
 
 pub(super) fn local_save_list_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
+    let rows = ConfigDirectory::executable()
+        .load_launcher_entries::<LocalSaveRecord>()
+        .unwrap_or_else(|error| panic!("{error}"))
+        .into_iter()
+        .map(|(id, record)| save_row_scene(font.clone(), LocalSave { id, record }))
+        .collect::<Vec<_>>();
     directory_scene(
+        DirectoryKind::Local,
         font.clone(),
-        bsn! { SaveList },
+        bsn! { SaveList Children [ {rows} ] },
         bsn! {
             AddSaveButton
             @FeathersButton { @caption: bsn! { @caption("+") } }
@@ -142,30 +143,26 @@ fn sync_save_rows(
     let (filter_input, filter) = filter.into_inner();
     for (row, save, fields, mut node, mut visibility) in &mut rows {
         if save.is_changed() {
-            labels.get_mut(fields.title).expect("save title").0 = save.name.clone();
-            labels.get_mut(fields.runtime).expect("save runtime").0 = runtime_label(save.runtime);
+            labels
+                .get_mut(fields.title)
+                .expect("save title")
+                .0
+                .clone_from(&save.record.name);
+            labels.get_mut(fields.runtime).expect("save runtime").0 =
+                runtime_label(save.record.play_time);
         } else if !filter.is_changed() {
             continue;
         }
 
-        let matches = filter.matches(&save.name);
-        let (display, row_visibility) = if matches {
-            (Display::Flex, Visibility::Inherited)
-        } else {
-            (Display::None, Visibility::Hidden)
-        };
-        if node.display != display {
-            node.display = display;
-            *visibility = row_visibility;
-            if !matches
-                && let Some(focused) = focus.get()
-                && parents
-                    .iter_ancestors(focused)
-                    .any(|ancestor| ancestor == row)
-            {
-                focus.set(filter_input, FocusCause::Auto);
-            }
-        }
+        sync_directory_row_visibility(
+            row,
+            &mut node,
+            &mut visibility,
+            filter.matches(&save.record.name),
+            filter_input,
+            &parents,
+            &mut focus,
+        );
     }
 }
 
@@ -179,7 +176,7 @@ fn toggle_save_form(
     mut focus: ResMut<InputFocus>,
 ) {
     if let Ok(form) = form.single() {
-        close_save_form(&mut commands, form, *add_button, &mut focus);
+        close_directory_form(&mut commands, &mut focus, form, *add_button);
     } else {
         commands
             .spawn_scene(save_form_scene(font.0.clone()))
@@ -188,44 +185,14 @@ fn toggle_save_form(
 }
 
 fn save_form_scene(font: Handle<Font>) -> impl Scene {
-    bsn! {
-        SaveForm
-        Node { flex_direction: FlexDirection::Column, row_gap: px(12), padding: {UiRect::all(px(12))} }
-        BackgroundColor(SIDEBAR)
-        Children [
-            @launcher_label_with_font(font.clone(), "Create a save", 18.0)
-            --
-            Node { align_items: AlignItems::Center, column_gap: px(12) }
-            Children [
-                @launcher_label_with_font(font.clone(), SAVE_NAME.display_label(), 16.0)
-                --
-                @FeathersTextInputContainer
-                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                Node { min_width: px(0) }
-                Children [
-                    @FeathersTextInput
-                    AccessibleLabel("Save name")
-                    SaveNameInput
-                    Node { min_width: px(0) }
-                    AutoFocus
-                    on(update_create_button)
-                ]
-            ]
-            --
-            Node { justify_content: JustifyContent::FlexEnd, column_gap: px(8) }
-            Children [
-                @FeathersButton { @caption: bsn! { @caption("Cancel") } }
-                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                on(cancel_save_form)
-                --
-                @FeathersButton { @caption: bsn! { @caption("Create") }, @variant: ButtonVariant::Primary }
-                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                CreateSaveButton
-                @{SAVE_NAME.required.then(|| bsn! { InteractionDisabled })}
-                on(create_save)
-            ]
-        ]
-    }
+    let form = SAVE_NAME.create_scene(
+        font,
+        "Create a save",
+        bsn! { AccessibleLabel("Save name") SaveNameInput on(update_create_button) },
+        bsn! { on(cancel_save_form) },
+        bsn! { CreateSaveButton on(create_save) },
+    );
+    bsn! { @{form} SaveForm }
 }
 
 fn update_create_button(
@@ -251,17 +218,7 @@ fn cancel_save_form(
     add_button: Single<Entity, With<AddSaveButton>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    close_save_form(&mut commands, *form, *add_button, &mut focus);
-}
-
-fn close_save_form(
-    commands: &mut Commands,
-    form: Entity,
-    add_button: Entity,
-    focus: &mut InputFocus,
-) {
-    focus.set(add_button, FocusCause::Auto);
-    commands.entity(form).try_despawn();
+    close_directory_form(&mut commands, &mut focus, *form, *add_button);
 }
 
 fn create_save(
@@ -273,19 +230,25 @@ fn create_save(
     font: Res<LauncherFont>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
     let Some(name) = SAVE_NAME.read(&input) else {
         return;
     };
-    let save = LocalSave {
+    let record = LocalSaveRecord {
         name,
         created_at: SystemTime::now(),
-        runtime: Duration::ZERO,
+        play_time: Duration::ZERO,
     };
+    let id = match ConfigDirectory::executable().create_launcher_entry(record.clone()) {
+        Ok(id) => id,
+        Err(error) => return feedback.report(DirectoryKind::Local, error),
+    };
+    feedback.clear(DirectoryKind::Local);
     commands
-        .spawn_scene(save_row_scene(font.0.clone(), &save))
-        .insert((ChildOf(*list), save));
-    close_save_form(&mut commands, *form, *add_button, &mut focus);
+        .spawn_scene(save_row_scene(font.0.clone(), LocalSave { id, record }))
+        .insert(ChildOf(*list));
+    close_directory_form(&mut commands, &mut focus, *form, *add_button);
 }
 
 fn runtime_label(runtime: Duration) -> String {
@@ -298,23 +261,35 @@ fn runtime_label(runtime: Duration) -> String {
     )
 }
 
-fn save_row_scene(font: Handle<Font>, save: &LocalSave) -> impl Scene + use<> {
-    let name = save.name.clone();
-    let initial_name = TextEdit::Insert(save.name.clone().into());
-    let created_at = DateTime::<Utc>::from(save.created_at);
-    let created = format!("Created: {}", created_at.format("%Y-%m-%d %H:%M:%S UTC"));
-    let runtime = runtime_label(save.runtime);
+fn save_row_scene(font: Handle<Font>, save: LocalSave) -> impl Scene {
+    let name = save.record.name.clone();
+    let rename = SAVE_NAME.rename_scene(font.clone(), &name, "Save name");
+    let created_at = save
+        .record
+        .created_at
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| {
+            DateTime::<Utc>::from_timestamp(
+                duration.as_secs().try_into().ok()?,
+                duration.subsec_nanos(),
+            )
+        });
+    let created = created_at.map_or_else(
+        || "Created: Out of range".to_owned(),
+        |time| format!("Created: {}", time.format("%Y-%m-%d %H:%M:%S UTC")),
+    );
+    let runtime = runtime_label(save.record.play_time);
     bsn! {
         #SaveRow
+        save
         SaveRowLabels { title: #SaveTitle, runtime: #SaveRuntime }
-        Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
+        @directory_row_scene()
         Children [
             Node { column_gap: px(8) }
             Children [
-                @FeathersButton
-                Node { flex_grow: 1.0, min_width: px(0), min_height: px(36), justify_content: JustifyContent::SpaceBetween, column_gap: px(12), overflow: {Overflow::clip()} }
-                DirectoryDisclosure { row: #SaveRow, body: #SaveDetails, indicator: #ExpansionIndicator }
-                on(toggle_directory_details)
+                @directory_row_title_scene(#SaveRow, #SaveDetails)
+                DirectoryIndicator(#ExpansionIndicator)
                 Children [
                     #SaveTitle
                     @launcher_label_with_font(font.clone(), name, 18.0)
@@ -325,42 +300,18 @@ fn save_row_scene(font: Handle<Font>, save: &LocalSave) -> impl Scene + use<> {
                     Pickable::IGNORE
                 ]
                 --
-                @FeathersButton { @caption: bsn! { @caption("Load") }, @variant: ButtonVariant::Primary }
-                Node { min_width: px(76), min_height: px(36) }
+                @directory_row_action_scene()
                 SaveRowAction(#SaveRow)
                 on(load_save)
+                Children [ @caption("Load") Pickable::IGNORE ]
             ]
             --
             #SaveDetails
-            Visibility::Hidden
-            Node { display: Display::None, flex_direction: FlexDirection::Column, row_gap: px(8), padding: {UiRect::all(px(12))} }
-            BackgroundColor(SIDEBAR)
+            @directory_row_details_scene()
             Children [
-                Node { align_items: AlignItems::Center, column_gap: px(8) }
-                Children [
-                    @launcher_label_with_font(font.clone(), SAVE_NAME.display_label(), 16.0)
-                    --
-                    @FeathersTextInputContainer
-                    InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                    Node { min_width: px(0) }
-                    Children [
-                        #RenameField
-                        @FeathersTextInput
-                        AccessibleLabel("Save name")
-                        Node { min_width: px(0) }
-                        EditableText { pending_edits: {vec![initial_name]} }
-                        RenameInput { row: #SaveRow, button: #RenameSubmit }
-                        on(update_rename_button)
-                    ]
-                    --
-                    #RenameSubmit
-                    @FeathersButton { @caption: bsn! { @caption("Save") } }
-                    InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                    InteractionDisabled
-                    SaveRowAction(#SaveRow)
-                    RenameButton(#RenameField)
-                    on(rename_save)
-                ]
+                @{rename}
+                RenameInput(#SaveRow)
+                on(rename_save)
                 --
                 @launcher_label_with_font(font.clone(), created, 16.0)
                 --
@@ -379,55 +330,50 @@ fn save_row_scene(font: Handle<Font>, save: &LocalSave) -> impl Scene + use<> {
     }
 }
 
-fn update_rename_button(
-    event: On<TextEditChange>,
-    inputs: Query<(&EditableText, &RenameInput)>,
-    saves: Query<&LocalSave>,
-    buttons: Query<Has<InteractionDisabled>, With<RenameButton>>,
-    mut commands: Commands,
-) {
-    let (text, editor) = inputs.get(event.event_target()).expect("save rename input");
-    let save = saves.get(editor.row).expect("save row for rename input");
-    let disabled = buttons.get(editor.button).expect("save rename button");
-    let change = SAVE_NAME.read(text).is_some_and(|name| name != save.name);
-    set_button_enabled(&mut commands, editor.button, disabled, change);
-}
-
 fn rename_save(
-    event: On<Activate>,
-    buttons: Query<(&RenameButton, &SaveRowAction, Has<InteractionDisabled>)>,
+    event: On<FocusLost>,
+    editors: Query<&RenameInput>,
     mut inputs: Query<&mut EditableText>,
     mut saves: Query<&mut LocalSave>,
-    mut commands: Commands,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
-    let (button, action, disabled) = buttons.get(event.entity).expect("save rename button");
-    let mut input = inputs.get_mut(button.0).expect("save rename input");
-    let mut save = saves.get_mut(action.0).expect("save row for rename button");
-    let Some(name) = SAVE_NAME.read(&input) else {
-        return;
-    };
-    if name == save.name {
-        return;
+    let editor = editors.get(event.entity).expect("save name editor");
+    let mut input = inputs
+        .get_mut(event.original_event_target())
+        .expect("save name input");
+    let mut save = saves.get_mut(editor.0).expect("save row for rename");
+    if let Some(record) = SAVE_NAME.commit_rename(
+        &mut input,
+        save.id,
+        &save.record.name,
+        |record: &mut LocalSaveRecord| &mut record.name,
+        &mut feedback,
+        DirectoryKind::Local,
+    ) {
+        save.record = record;
     }
-    if input.value().to_string() != name {
-        input.clear();
-        input.queue_edit(TextEdit::Insert(name.clone().into()));
-    }
-    save.name = name;
-    set_button_enabled(&mut commands, event.entity, disabled, false);
 }
 
 fn delete_save(
     event: On<Activate>,
     actions: Query<&SaveRowAction>,
-    saves: Query<(), With<LocalSave>>,
+    saves: Query<&LocalSave>,
     session: Res<LocalSession>,
     add_button: Single<Entity, With<AddSaveButton>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
     let row = actions.get(event.entity).expect("delete save button").0;
-    if session.0.is_none() && saves.contains(row) {
+    if session.0.is_none()
+        && let Ok(save) = saves.get(row)
+    {
+        if let Err(error) =
+            ConfigDirectory::executable().remove_launcher_entry::<LocalSaveRecord>(save.id)
+        {
+            return feedback.report(DirectoryKind::Local, error);
+        }
+        feedback.clear(DirectoryKind::Local);
         focus.set(*add_button, FocusCause::Auto);
         commands.entity(row).try_despawn();
     }
@@ -469,7 +415,7 @@ fn show_loading_view(
     *launcher.1 = Visibility::Hidden;
     focus.clear();
 
-    let title = format!("Current save: {}", save.name);
+    let title = format!("Current save: {}", save.record.name);
     let font = font.0.clone();
     commands.spawn_scene(bsn! {
         LocalLoadingView
@@ -511,17 +457,46 @@ fn restore_launcher(
     add_button: Single<Entity, With<AddSaveButton>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
     commands.entity(*loading).despawn();
-    let active = session
-        .0
-        .take()
-        .expect("game view requires an active local save");
-    saves
-        .get_mut(active.row)
-        .expect("active local save must still exist")
-        .runtime += active.started_at.elapsed();
+    if let Some(active) = session.0.take() {
+        let mut save = saves.get_mut(active.row).expect("active local save");
+        match save_play_time(&active, &save) {
+            Ok(record) => {
+                save.record = record;
+                feedback.clear(DirectoryKind::Local);
+            }
+            Err(error) => feedback.report(DirectoryKind::Local, error),
+        }
+    }
     launcher.0.display = Display::Flex;
     *launcher.1 = Visibility::Inherited;
     focus.set(*add_button, FocusCause::Auto);
+}
+
+fn save_session_on_app_exit(
+    mut exit: MessageReader<AppExit>,
+    mut session: ResMut<LocalSession>,
+    saves: Query<&LocalSave>,
+) {
+    if exit.read().last().is_some()
+        && let Some(active) = session.0.take()
+    {
+        let save = saves.get(active.row).expect("active local save");
+        if let Err(error) = save_play_time(&active, save) {
+            error!("{error}");
+        }
+    }
+}
+
+fn save_play_time(active: &ActiveLocalSave, save: &LocalSave) -> Result<LocalSaveRecord, String> {
+    let elapsed = active.started_at.elapsed();
+    ConfigDirectory::executable().update_launcher_entry(save.id, |record: &mut LocalSaveRecord| {
+        record.play_time = record
+            .play_time
+            .checked_add(elapsed)
+            .ok_or_else(|| "save play time is out of range".to_owned())?;
+        Ok(())
+    })
 }

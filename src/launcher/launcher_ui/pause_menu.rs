@@ -6,7 +6,8 @@ use bevy::{
 
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
-    LauncherFont, MenuEmojiFont, OPTION_TITLE, OptionWindow, QUIT_EMOJI, close_option_window,
+    LauncherFont, MenuEmojiFont, OPTION_EMOJI, OPTION_TITLE, OptionWindow, QUIT_EMOJI,
+    RESUME_EMOJI, close_option_window,
     cursor_motion::CursorMotion,
     local_saves::return_to_launcher,
     menu_emoji_scene,
@@ -53,11 +54,11 @@ fn spawn_pause_menu(
             Children [
                 @menu_rail::rail_scene(side)
                 Children [
-                    @menu_rail::button_scene(side, font.clone(), "Resume", menu_emoji_scene(emoji_font.clone(), "▶️", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), "Resume", menu_emoji_scene(emoji_font.clone(), RESUME_EMOJI, 27.0))
                     ResumeButton
                     on(resume_game)
                     --
-                    @menu_rail::button_scene(side, font.clone(), OPTION_TITLE, menu_emoji_scene(emoji_font.clone(), "⚙️", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), OPTION_TITLE, menu_emoji_scene(emoji_font.clone(), OPTION_EMOJI, 27.0))
                     OptionButton
                     on(open_option_window)
                     --

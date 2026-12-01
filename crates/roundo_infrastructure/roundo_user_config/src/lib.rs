@@ -3,10 +3,12 @@
 mod client_settings;
 mod config_directory;
 mod config_document;
+mod launcher_records;
 mod process_config;
 
 pub use client_settings::*;
 pub use config_directory::ConfigDirectory;
+pub use launcher_records::{LauncherEntryId, LauncherRecord, LocalSaveRecord, ProfileRecord, RemoteServerRecord};
 pub use process_config::*;
 
 use roundo_toolbox::fs::get_exe_root_path;

@@ -1,17 +1,17 @@
 use bevy::{
     ecs::template::FromTemplate,
-    feathers::{controls::FeathersTextInputContainer, theme::ThemeTextColor, tokens},
+    feathers::{theme::ThemeTextColor, tokens},
     input_focus::{FocusCause, InputFocus},
     prelude::*,
-    scene::Scene,
+    scene::{Scene, SceneList},
     ui_widgets::Activate,
 };
 
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
-    BACKGROUND, DIVIDER, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
+    BACKGROUND, LauncherFont, MenuEmojiFont, content_header_divider_scene,
     cursor_motion::CursorMotion,
-    launcher_label_with_font, menu_emoji_scene,
+    launcher_label_with_font, launcher_scroll_area_scene, menu_emoji_scene,
     menu_navigation::MenuBack,
     menu_rail::{self, RailSide},
     show_node,
@@ -19,7 +19,9 @@ use super::{
 
 mod avatar;
 
-const ICON_COLOR: Color = Color::srgb_u8(227, 234, 242);
+const INTENT_BODY: &str = "Intent Body";
+const EXECUTION_BODY: &str = "Execution Body";
+const RECORD_BODY: &str = "Record Body";
 
 pub(super) struct GameMenuPlugin;
 
@@ -59,10 +61,13 @@ struct PageButton(Entity);
 #[derive(Clone, Component, Default)]
 struct GameMenuPage;
 
-fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<MenuEmojiFont>) {
-    let avatar = avatar::page_scene(font.0.clone());
-    let inventory = inventory_page_scene(font.0.clone(), emoji.0.clone());
+fn spawn_game_menu(
+    mut commands: Commands,
+    font: Res<LauncherFont>,
+    emoji_font: Res<MenuEmojiFont>,
+) {
     let font = font.0.clone();
+    let emoji_font = emoji_font.0.clone();
     let side = RailSide::Left;
     commands
         .spawn_scene(bsn! {
@@ -73,158 +78,76 @@ fn spawn_game_menu(mut commands: Commands, font: Res<LauncherFont>, emoji: Res<M
                 @menu_rail::rail_scene(side)
                 ZIndex(1)
                 Children [
-                    @menu_rail::button_scene(side, font.clone(), "Avatar", avatar_icon_scene())
+                    @menu_rail::button_scene(side, font.clone(), "Avatar", menu_emoji_scene(emoji_font.clone(), "🎩", 27.0))
                     AvatarButton
                     PageButton(#AvatarPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font, "Inventory", inventory_icon_scene())
-                    PageButton(#InventoryPage)
+                    @menu_rail::button_scene(side, font.clone(), INTENT_BODY, menu_emoji_scene(emoji_font.clone(), "🧠", 27.0))
+                    PageButton(#IntentBodyPage)
+                    on(open_page)
+                    --
+                    @menu_rail::button_scene(side, font.clone(), EXECUTION_BODY, menu_emoji_scene(emoji_font.clone(), "❤", 27.0))
+                    PageButton(#ExecutionBodyPage)
+                    on(open_page)
+                    --
+                    @menu_rail::button_scene(side, font.clone(), RECORD_BODY, menu_emoji_scene(emoji_font, "📕", 27.0))
+                    PageButton(#RecordBodyPage)
                     on(open_page)
                 ]
                 --
                 #AvatarPage
-                @{avatar}
+                @avatar::page_scene(font.clone())
                 --
-                #InventoryPage
-                @{inventory}
+                #IntentBodyPage
+                @placeholder_page_scene(font.clone(), INTENT_BODY)
+                --
+                #ExecutionBodyPage
+                @placeholder_page_scene(font.clone(), EXECUTION_BODY)
+                --
+                #RecordBodyPage
+                @placeholder_page_scene(font, RECORD_BODY)
             ]
         })
         .insert(DespawnOnExit(LocalScreen::Game));
 }
 
-fn avatar_icon_scene() -> impl Scene {
-    bsn! {
-        Pickable::IGNORE
-        Node { width: px(24), height: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, row_gap: px(2) }
-        Children [
-            Pickable::IGNORE
-            Node { width: px(8), height: px(8), border_radius: {BorderRadius::all(percent(50))} }
-            BackgroundColor(ICON_COLOR)
-            --
-            Pickable::IGNORE
-            Node { width: px(17), height: px(10), border_radius: {BorderRadius::top(px(6))} }
-            BackgroundColor(ICON_COLOR)
-        ]
-    }
-}
-
-fn inventory_icon_scene() -> impl Scene {
-    bsn! {
-        Pickable::IGNORE
-        Node { width: px(24), height: px(24), align_items: AlignItems::Center, justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column }
-        Children [
-            Pickable::IGNORE
-            Node { width: px(10), height: px(5), border: {UiRect::all(px(2))}, border_radius: {BorderRadius::top(px(3))} }
-            BorderColor::all(ICON_COLOR)
-            --
-            Pickable::IGNORE
-            Node { width: px(20), height: px(13), border_radius: {BorderRadius::all(px(3))}, align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-            BackgroundColor(ICON_COLOR)
-            Children [
-                Pickable::IGNORE
-                Node { width: px(5), height: px(3), border_radius: {BorderRadius::all(px(1))} }
-                BackgroundColor(BACKGROUND)
-            ]
-        ]
-    }
-}
-
-fn page_root_scene() -> impl Scene {
+fn body_panel_scene(
+    font: Handle<Font>,
+    title: &'static str,
+    contents: impl SceneList,
+) -> impl Scene {
     bsn! {
         GameMenuPage
         Visibility::Hidden
-        Node { display: Display::None, min_width: px(0), min_height: px(0) }
-    }
-}
-
-fn inventory_page_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
-    bsn! {
-        @page_root_scene()
-        Node { flex_grow: 1.0, margin: {UiRect::all(px(24))}, border: {UiRect::all(px(1))} }
+        Node {
+            display: Display::None, min_width: px(0), min_height: px(0),
+            width: percent(30), flex_shrink: 0.0,
+            flex_direction: FlexDirection::Column, row_gap: px(12),
+            margin: {UiRect::all(px(12))}, padding: {UiRect::all(px(16))},
+            border_radius: {BorderRadius::all(px(8))}, overflow: {Overflow::clip()},
+        }
         BackgroundColor(BACKGROUND)
-        BorderColor::all(DIVIDER)
         Children [
-            Node {
-                width: percent(37), min_width: px(0), flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                padding: {UiRect::all(px(12))}, row_gap: px(10),
-                border: {UiRect::right(px(1))}, overflow: {Overflow::clip()},
-            }
-            BorderColor::all(DIVIDER)
-            Children [
-                Node {
-                    flex_direction: FlexDirection::Column, flex_grow: 1.0,
-                    flex_basis: px(0), min_height: px(0), row_gap: px(8),
-                }
-                Children [
-                    @launcher_label_with_font(font.clone(), "Inventory", 20.0)
-                    --
-                    @launcher_label_with_font(font.clone(), "Access rights are not connected yet.", 16.0)
-                    ThemeTextColor(tokens::TEXT_DIM)
-                    --
-                    Node { flex_grow: 1.0 }
-                    --
-                    @search_placeholder_scene(font.clone(), emoji)
-                ]
-                --
-                @content_header_divider_scene()
-                --
-                Node {
-                    flex_direction: FlexDirection::Column, flex_grow: 1.0,
-                    flex_basis: px(0), min_height: px(0), row_gap: px(8),
-                }
-                Children [
-                    @launcher_label_with_font(font.clone(), "Information", 18.0)
-                    --
-                    @launcher_label_with_font(font, "No entry selected.", 16.0)
-                    ThemeTextColor(tokens::TEXT_DIM)
-                ]
-            ]
+            @launcher_label_with_font(font, title, 20.0)
             --
-            Node {
-                flex_grow: 1.0, min_width: px(0), flex_direction: FlexDirection::Column,
-                align_items: AlignItems::FlexStart, padding: {UiRect::top(px(8))}, row_gap: px(4),
-                overflow: {Overflow::clip()},
-            }
-            Children [
-                @workspace_placeholder_scene()
-                --
-                @workspace_placeholder_scene()
-            ]
+            @content_header_divider_scene()
+            --
+            @launcher_scroll_area_scene(contents)
         ]
     }
 }
 
-fn search_placeholder_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
-    bsn! {
-        @FeathersTextInputContainer
-        Pickable::IGNORE
-        Node {
-            width: percent(100), max_width: px(264), height: px(36), flex_grow: 0.0, flex_shrink: 0.0,
-            justify_content: JustifyContent::FlexStart, align_self: AlignSelf::FlexStart,
-            padding: {UiRect::horizontal(px(8))}, column_gap: px(8),
-        }
-        Children [
-            @menu_emoji_scene(emoji, "🔍", 16.0)
-            --
-            @launcher_label_with_font(font, "Search", 16.0)
-            Pickable::IGNORE
+fn placeholder_page_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
+    body_panel_scene(
+        font.clone(),
+        title,
+        bsn_list! {
+            @launcher_label_with_font(font, "Management is not available yet.", 16.0)
             ThemeTextColor(tokens::TEXT_DIM)
-        ]
-    }
-}
-
-fn workspace_placeholder_scene() -> impl Scene {
-    bsn! {
-        Pickable::IGNORE
-        Node {
-            width: px(120), height: px(40), flex_shrink: 0.0,
-            border: {UiRect::all(px(1))}, border_radius: {BorderRadius::right(px(8))},
-        }
-        BackgroundColor(SIDEBAR)
-        BorderColor::all(DIVIDER)
-    }
+            Pickable::IGNORE
+        },
+    )
 }
 
 fn open_page(

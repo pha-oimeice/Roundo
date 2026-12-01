@@ -28,7 +28,7 @@ use bevy::{
     },
     prelude::*,
     scene::{Scene, SceneList},
-    text::{EditableText, FontSourceTemplate, Underline},
+    text::{EditableText, EditableTextSystems, FontSourceTemplate, Underline},
     ui_widgets::{
         Activate, Button, ControlOrientation, RequestClose, ScrollArea, ScrollIntoView,
         SelectedTab, Tab, TabActivation, TabList, ValueChange,
@@ -55,6 +55,7 @@ mod local_saves;
 mod menu_navigation;
 mod menu_rail;
 mod pause_menu;
+mod profiles;
 mod remote_servers;
 mod search;
 
@@ -80,12 +81,16 @@ impl Plugin for LauncherUiPlugin {
             menu_navigation::MenuNavigationPlugin,
             menu_rail::MenuRailPlugin,
             pause_menu::PauseMenuPlugin,
+            profiles::ProfilesPlugin,
             remote_servers::RemoteDirectoryPlugin,
         ))
+        .init_resource::<directory::DirectoryFeedback>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_observer(highlight::preserve_button_cursor)
         .add_systems(PostStartup, spawn_launcher_main_menu)
         .add_systems(OnExit(LocalScreen::Game), close_option_window)
+        .add_systems(Update, directory::sync_directory_feedback)
+        .configure_sets(PostUpdate, InputFocusSystems::FocusChangeEvents.after(EditableTextSystems))
         .add_systems(
             PostUpdate,
             (
@@ -97,17 +102,23 @@ impl Plugin for LauncherUiPlugin {
     }
 }
 
-#[derive(Clone, Component, Default)]
-struct LauncherStartPanel;
+#[derive(Clone, Copy, Component, Eq, PartialEq)]
+enum LauncherPane {
+    Start,
+    Profile,
+}
 
-#[derive(Clone, Component, Default)]
-struct LauncherStartButton;
+#[derive(Clone, Component)]
+struct LauncherPaneButton(LauncherPane);
 
 #[derive(Clone, Component, Default)]
 struct LauncherOptionButton;
 
 #[derive(Clone, Component, Default)]
 struct OptionWindow;
+
+#[derive(Clone, Component, Default)]
+struct OptionLauncherSpacer;
 
 #[derive(Component, FromTemplate)]
 struct LauncherTabBody(Entity);
@@ -125,11 +136,16 @@ const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
 const SIDEBAR: Color = Color::srgb_u8(24, 32, 43);
 const DIVIDER: Color = Color::srgb_u8(58, 72, 89);
 const OPTION_TITLE: &str = "Option";
+const RESUME_EMOJI: &str = "▶️";
+const OPTION_EMOJI: &str = "⚙️";
 const QUIT_EMOJI: &str = "🚪";
 
 const FONT_DATA_PATH: &str = "fonts/NotoSansSC.ttf";
 const ROUNDO_TITLE_FONT_SIZE_PX: f32 = 60.0;
-const NAVIGATION_BUTTON_FONT_SIZE_PX: f32 = 24.0;
+const LAUNCHER_SIDEBAR_INSET: Val = Val::Px(24.0);
+const LAUNCHER_PANEL_GAP: Val = Val::Px(1.0);
+const MENU_PANEL_INSET: Val = Val::Px(24.0);
+const DIRECTORY_LEFT_GAP_PERCENT: f32 = 55.0;
 const LAUNCHER_TAB_FONT_SIZE_PX: f32 = 20.0;
 
 fn load_bundled_font(world: &mut World, path: &str) -> Handle<Font> {
@@ -148,9 +164,10 @@ fn load_bundled_font(world: &mut World, path: &str) -> Handle<Font> {
 fn spawn_launcher_main_menu(world: &mut World) {
     let font = load_bundled_font(world, FONT_DATA_PATH);
     world.insert_resource(LauncherFont(font.clone()));
-    let emoji_font = load_bundled_font(world, "fonts/NotoEmoji-Menu.ttf");
+    let emoji_font = load_bundled_font(world, "fonts/NotoEmoji[wght].ttf");
     world.insert_resource(MenuEmojiFont(emoji_font.clone()));
     let start = launcher_start_tabs_scene(&font, &emoji_font);
+    let profiles = profiles::profile_list_scene(font.clone(), emoji_font.clone());
     let options = option_window_scene(
         world.resource::<ClientConfigStore>().settings(),
         &font,
@@ -158,26 +175,20 @@ fn spawn_launcher_main_menu(world: &mut World) {
     );
     world
         .spawn_scene(bsn! {
-            @launcher_root_layout_scene()
             LauncherRoot
-            BackgroundColor(BACKGROUND)
+            Node { width: percent(100), height: percent(100), column_gap: LAUNCHER_PANEL_GAP }
+            BackgroundColor(DIVIDER)
             TabGroup
             Children [
-                @launcher_frame_layout_scene()
-                BackgroundColor(DIVIDER)
+                @menu_panel_dock_scene()
+                BackgroundColor(BACKGROUND)
                 Children [
-                    @launcher_content_slot_scene()
-                    Children [
-                        LauncherStartPanel
-                        Node { display: Display::None, flex_direction: FlexDirection::Column, flex_grow: 1.0, min_height: px(0) }
-                        Visibility::Hidden
-                        Children [ @{start} ]
-                    ]
+                    @launcher_directory_panel_scene(LauncherPane::Start, start)
                     --
-                    @launcher_navigation_sidebar_scene(font.clone())
+                    @launcher_directory_panel_scene(LauncherPane::Profile, profiles)
                 ]
                 --
-                @quit_confirmation_button_scene(font, emoji_font)
+                @launcher_navigation_sidebar_scene(font, emoji_font)
             ]
         })
         .expect("spawn launcher scene");
@@ -186,25 +197,36 @@ fn spawn_launcher_main_menu(world: &mut World) {
         .expect("spawn shared Option window");
 }
 
-fn launcher_root_layout_scene() -> impl Scene {
-    bsn! { Node { width: percent(100), height: percent(100), padding: {UiRect::all(px(24))} } }
-}
-
-fn launcher_frame_layout_scene() -> impl Scene {
-    bsn! { Node { width: percent(100), height: percent(100), padding: {UiRect::all(px(1))}, column_gap: px(1) } }
-}
-
-fn launcher_content_slot_scene() -> impl Scene {
+fn menu_panel_dock_scene() -> impl Scene {
     bsn! {
         Node {
+            flex_grow: 1.0, flex_basis: px(0), min_width: px(0),
+            justify_content: JustifyContent::FlexEnd, padding: {UiRect::all(MENU_PANEL_INSET)},
+        }
+        Pickable::IGNORE
+    }
+}
+
+fn floating_menu_panel_scene(left_gap_percent: f32) -> impl Scene {
+    bsn! {
+        Node {
+            width: percent(100.0 - left_gap_percent), min_width: px(0), min_height: px(0),
             flex_direction: FlexDirection::Column,
-            flex_grow: 1.0,
-            flex_basis: px(0),
-            min_width: px(0),
-            padding: {UiRect::all(px(24))},
-            row_gap: px(16),
+            padding: {UiRect::all(MENU_PANEL_INSET)}, border: {UiRect::all(LAUNCHER_PANEL_GAP)},
+            border_radius: {BorderRadius::all(px(8))}, overflow: {Overflow::clip()},
         }
         BackgroundColor(BACKGROUND)
+        BorderColor::all(DIVIDER)
+    }
+}
+
+fn launcher_directory_panel_scene(pane: LauncherPane, content: impl Scene) -> impl Scene {
+    bsn! {
+        @floating_menu_panel_scene(DIRECTORY_LEFT_GAP_PERCENT)
+        pane
+        Node { display: Display::None }
+        Visibility::Hidden
+        Children [ @{content} ]
     }
 }
 
@@ -216,11 +238,14 @@ fn launcher_label_with_font(font: Handle<Font>, text: impl Into<String>, size: f
 }
 
 fn category_sidebar_scene() -> impl Scene {
+    const RIGHT_PADDING_PX: f32 = 10.0;
+    const RIGHT_BORDER_PX: f32 = 1.0;
+    const MIN_WIDTH_PX: f32 = search::SEARCH_FIELD_WIDTH_PX + RIGHT_PADDING_PX + RIGHT_BORDER_PX;
     bsn! {
         Node {
-            width: percent(30), min_width: px(104), max_width: px(260), flex_shrink: 0.0,
+            width: percent(30), min_width: px(MIN_WIDTH_PX), max_width: px(260), flex_shrink: 0.0,
             flex_direction: FlexDirection::Column, row_gap: px(8),
-            padding: {UiRect::right(px(10))}, border: {UiRect::right(px(1))},
+            padding: {UiRect::right(px(RIGHT_PADDING_PX))}, border: {UiRect::right(px(RIGHT_BORDER_PX))},
         }
         BorderColor::all(DIVIDER)
     }
@@ -402,25 +427,28 @@ fn option_window_scene(
     emoji: &Handle<Font>,
 ) -> impl Scene + use<> {
     let tabs = option_tabs_scene(settings, font, emoji);
+    let font = font.clone();
     bsn! {
-        @launcher_root_layout_scene()
-        Node { position_type: PositionType::Absolute, top: px(0), left: px(0) }
+        OptionWindow
+        GlobalZIndex(1)
+        Node {
+            position_type: PositionType::Absolute, display: Display::None, column_gap: LAUNCHER_PANEL_GAP,
+            left: px(0), right: px(0), top: px(0), bottom: px(0),
+        }
+        Visibility::Hidden
         Pickable::IGNORE
         TabGroup
         Children [
-            @launcher_frame_layout_scene()
-            OptionWindow
-            GlobalZIndex(1)
-            Node { display: Display::None }
+            @menu_panel_dock_scene()
+            Children [
+                @floating_menu_panel_scene(15.0)
+                Children [ @{tabs} ]
+            ]
+            --
+            @launcher_sidebar_scene(font, bsn_list! {})
+            OptionLauncherSpacer
             Visibility::Hidden
             Pickable::IGNORE
-            Children [
-                @launcher_content_slot_scene()
-                Children [ @{tabs} ]
-                --
-                @launcher_sidebar_size_scene()
-                Pickable::IGNORE
-            ]
         ]
     }
 }
@@ -606,49 +634,72 @@ fn vertical_scrollbar_scene(target: EntityTemplate) -> impl Scene {
     }
 }
 
-fn launcher_sidebar_size_scene() -> impl Scene {
-    bsn! { Node { width: percent(23), min_width: px(208), flex_shrink: 0.0 } }
-}
-
-fn launcher_navigation_sidebar_scene(font: Handle<Font>) -> impl Scene {
+fn launcher_sidebar_scene(font: Handle<Font>, contents: impl SceneList) -> impl Scene {
     bsn! {
-        @launcher_sidebar_size_scene()
+        // Keep the title's intrinsic width plus padding, regardless of window width.
         Node {
             flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            padding: {UiRect { bottom: px(82), ..UiRect::all(px(24)) }},
+            flex_grow: 0.0, flex_shrink: 0.0,
+            padding: {UiRect { bottom: px(82), ..UiRect::all(LAUNCHER_SIDEBAR_INSET) }},
         }
-        BackgroundColor(SIDEBAR)
         Children [
-            Node { width: percent(100), height: percent(40), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
-            Children [ @launcher_label_with_font(font, "Roundo", ROUNDO_TITLE_FONT_SIZE_PX) ]
+            Node { height: percent(40), align_items: AlignItems::Center, justify_content: JustifyContent::Center }
+            Pickable::IGNORE
+            Children [ @list_label(font, "Roundo", ROUNDO_TITLE_FONT_SIZE_PX) ]
             --
-            Node {
-                flex_direction: FlexDirection::Column,
-                width: percent(100),
-                max_width: px(208),
-                flex_shrink: 0.0,
-                row_gap: px(12),
-            }
-            Children [
-                @launcher_navigation_button_scene("Start")
-                LauncherStartButton
-                on(show_launcher_start)
-                --
-                @launcher_navigation_button_scene(OPTION_TITLE)
-                LauncherOptionButton
-                on(open_option_window)
-            ]
+            {contents}
         ]
     }
 }
 
-fn launcher_navigation_button_scene(title: &'static str) -> impl Scene {
+fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
+    let start_button = LauncherPaneButton(LauncherPane::Start);
+    let profile_button = LauncherPaneButton(LauncherPane::Profile);
+    let toolbar = bsn_list! {
+        Node {
+            position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: px(15),
+            padding: {UiRect::horizontal(LAUNCHER_SIDEBAR_INSET)},
+            justify_content: JustifyContent::SpaceBetween,
+        }
+        Pickable::IGNORE
+        Children [
+            @launcher_navigation_button_scene(emoji_font.clone(), "Start", RESUME_EMOJI)
+            start_button
+            on(show_launcher_panel)
+            --
+            @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, OPTION_EMOJI)
+            LauncherOptionButton
+            on(open_option_window)
+            --
+            @launcher_navigation_button_scene(emoji_font.clone(), "Profile", "🔐")
+            profile_button
+            on(show_launcher_panel)
+            --
+            @launcher_navigation_button_scene(emoji_font, "Quit", QUIT_EMOJI)
+            on(open_quit_confirmation)
+        ]
+    };
     bsn! {
-        @FeathersButton { @caption: bsn! { @caption(title) } }
-        InheritableFont { font_size: FontSize::Px(NAVIGATION_BUTTON_FONT_SIZE_PX) }
-        Node { width: percent(100), height: px(48) }
+        @launcher_sidebar_scene(font, toolbar)
+        BackgroundColor(SIDEBAR)
+    }
+}
+
+fn launcher_navigation_button_scene(
+    font: Handle<Font>,
+    title: &'static str,
+    icon: &'static str,
+) -> impl Scene {
+    bsn! {
+        @FeathersButton
+        AccessibleLabel(title)
+        Pickable::IGNORE
+        Node { width: px(48), height: px(48), flex_shrink: 0.0, padding: UiRect::ZERO }
+        Children [
+            @menu_emoji_scene(font, icon, 27.0)
+            --
+            @primary_pointer_target_scene()
+        ]
     }
 }
 
@@ -679,17 +730,15 @@ fn menu_emoji_scene(font: Handle<Font>, emoji: &'static str, size: f32) -> impl 
     }
 }
 
-fn quit_confirmation_button_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
-    bsn! {
-        @FeathersButton
-        AccessibleLabel("Quit")
-        Node { position_type: PositionType::Absolute, right: px(40), bottom: px(40), width: px(44), height: px(44), padding: UiRect::ZERO }
-        Children [ @menu_emoji_scene(emoji_font, QUIT_EMOJI, 24.0) ]
-        on(move |event: On<Activate>, mut commands: Commands, root: Single<Entity, With<LauncherRoot>>, dialogs: Query<(), With<QuitDialog>>| {
-            if dialogs.is_empty() {
-                commands.spawn_scene(quit_confirmation_dialog_scene(*root, event.entity, font.clone()));
-            }
-        })
+fn open_quit_confirmation(
+    event: On<Activate>,
+    mut commands: Commands,
+    root: Single<Entity, With<LauncherRoot>>,
+    dialogs: Query<(), With<QuitDialog>>,
+    font: Res<LauncherFont>,
+) {
+    if dialogs.is_empty() {
+        commands.spawn_scene(quit_confirmation_dialog_scene(*root, event.entity, font.0.clone()));
     }
 }
 
@@ -729,12 +778,9 @@ fn back_from_launcher_panel(
     back: Res<menu_navigation::MenuBack>,
     dialog: Option<Single<Entity, With<QuitDialog>>>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
-    mut start: Single<
-        (&mut Node, &mut Visibility),
-        (With<LauncherStartPanel>, Without<OptionWindow>),
-    >,
+    mut panes: Query<(&LauncherPane, &mut Node, &mut Visibility), Without<OptionWindow>>,
     option_button: Single<Entity, With<LauncherOptionButton>>,
-    start_button: Single<Entity, With<LauncherStartButton>>,
+    pane_buttons: Query<(Entity, &LauncherPaneButton)>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
@@ -746,10 +792,13 @@ fn back_from_launcher_panel(
     } else if option.0.display != Display::None {
         close_option_window(option);
         focus.set(*option_button, FocusCause::Auto);
-    } else if start.0.display != Display::None {
-        start.0.display = Display::None;
-        *start.1 = Visibility::Hidden;
-        focus.set(*start_button, FocusCause::Auto);
+    } else if let Some((&pane, mut node, mut visibility)) =
+        panes.iter_mut().find(|(_, node, _)| node.display != Display::None)
+    {
+        show_node(&mut node, &mut visibility, false);
+        let (opener, _) = pane_buttons.iter().find(|(_, button)| button.0 == pane)
+            .expect("launcher panel opener");
+        focus.set(opener, FocusCause::Auto);
     }
 }
 
@@ -784,45 +833,44 @@ fn open_option_window(
     _: On<Activate>,
     screen: Res<State<LocalScreen>>,
     control: Res<LocalControl>,
-    mut option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
-    mut start: Single<
-        (&mut Node, &mut Visibility),
-        (With<LauncherStartPanel>, Without<OptionWindow>),
+    option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
+    mut panes: Query<(&mut Node, &mut Visibility), (With<LauncherPane>, Without<OptionWindow>)>,
+    mut spacer: Single<
+        &mut Node,
+        (With<OptionLauncherSpacer>, Without<OptionWindow>, Without<LauncherPane>),
     >,
 ) {
-    if option.0.display != Display::None {
+    let (mut node, mut visibility) = option.into_inner();
+    if node.display != Display::None {
         return;
     }
     match screen.get() {
         LocalScreen::Launcher => {
-            start.0.display = Display::None;
-            *start.1 = Visibility::Hidden;
-            option.0.flex_direction = FlexDirection::Row;
-            option.0.right = Val::Auto;
+            for (mut node, mut visibility) in &mut panes {
+                show_node(&mut node, &mut visibility, false);
+            }
+            spacer.display = Display::Flex;
+            node.right = px(0);
         }
         LocalScreen::Game if *control == LocalControl::PauseMenu => {
-            // Move the same window beside the pause rail without changing its layout size.
-            option.0.flex_direction = FlexDirection::RowReverse;
-            option.0.right = px(menu_rail::WIDTH_PX);
+            spacer.display = Display::None;
+            node.right = px(menu_rail::WIDTH_PX);
         }
         LocalScreen::Game => return,
     }
-    option.0.display = Display::Flex;
-    *option.1 = Visibility::Inherited;
+    show_node(&mut node, &mut visibility, true);
 }
 
-fn show_launcher_start(
-    _: On<Activate>,
+fn show_launcher_panel(
+    event: On<Activate>,
+    buttons: Query<&LauncherPaneButton>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
-    mut start: Single<
-        (&mut Node, &mut Visibility),
-        (With<LauncherStartPanel>, Without<OptionWindow>),
-    >,
+    mut panes: Query<(&LauncherPane, &mut Node, &mut Visibility), Without<OptionWindow>>,
 ) {
-    if start.0.display == Display::None {
-        close_option_window(option);
-        start.0.display = Display::Flex;
-        *start.1 = Visibility::Inherited;
+    let selected = buttons.get(event.entity).expect("launcher panel button").0;
+    close_option_window(option);
+    for (&pane, mut node, mut visibility) in &mut panes {
+        show_node(&mut node, &mut visibility, pane == selected);
     }
 }
 

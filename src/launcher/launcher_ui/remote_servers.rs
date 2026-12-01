@@ -1,6 +1,9 @@
 use super::{
     LauncherFont, SIDEBAR,
-    directory::{DirectoryDisclosure, directory_scene, toggle_directory_details},
+    directory::{
+        DirectoryDisclosure, DirectoryFeedback, DirectoryIndicator, DirectoryKind, directory_scene,
+        sync_directory_row_visibility, toggle_directory_details,
+    },
     form::TextField,
     highlight::set_button_enabled,
     launcher_label_with_font,
@@ -20,6 +23,7 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::Activate,
 };
+use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, RemoteServerRecord};
 
 const NEW_SERVER_NAME: TextField = TextField {
     label: "Name",
@@ -62,22 +66,34 @@ struct NewAddress;
 #[derive(Clone, Component, Default)]
 struct Submit;
 
-// Remote entries exist only as launcher UI. Their addresses are display text,
-// not resolved endpoints or connection settings.
+#[derive(Clone, Component)]
+struct RemoteEntry {
+    id: LauncherEntryId,
+    record: RemoteServerRecord,
+}
+
 #[derive(Component, FromTemplate)]
 struct RemoteRow {
     title: Entity,
     name: Entity,
     address: Entity,
+    save: Entity,
 }
 
 #[derive(Component, FromTemplate)]
-struct RemoveServer(Entity);
+struct RemoteRowAction(Entity);
 
 pub(super) fn remote_server_list_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
+    let rows = ConfigDirectory::executable()
+        .load_launcher_entries::<RemoteServerRecord>()
+        .unwrap_or_else(|error| panic!("{error}"))
+        .into_iter()
+        .map(|(id, record)| row_scene(font.clone(), RemoteEntry { id, record }))
+        .collect::<Vec<_>>();
     directory_scene(
+        DirectoryKind::Remote,
         font.clone(),
-        bsn! { RemoteList },
+        bsn! { RemoteList Children [ {rows} ] },
         bsn! {
             AddServer
             @FeathersButton { @caption: bsn! { @caption("+") } }
@@ -177,11 +193,11 @@ fn add_form_scene(font: Handle<Font>) -> impl Scene {
     }
 }
 
-fn form_values(name: &EditableText, address: &EditableText) -> Option<(String, String)> {
-    Some((
-        NEW_SERVER_NAME.read(name)?,
-        NEW_SERVER_ADDRESS.read(address)?,
-    ))
+fn form_values(name: &EditableText, address: &EditableText) -> Option<RemoteServerRecord> {
+    Some(RemoteServerRecord {
+        name: NEW_SERVER_NAME.read(name)?,
+        address: NEW_SERVER_ADDRESS.read(address)?,
+    })
 }
 
 fn sync_submit(
@@ -225,27 +241,36 @@ fn add_row(
     font: Res<LauncherFont>,
     mut commands: Commands,
     mut focus: ResMut<InputFocus>,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
-    let Some((name, address)) = form_values(&name, &address) else {
+    let Some(record) = form_values(&name, &address) else {
         return;
     };
+    let id = match ConfigDirectory::executable().create_launcher_entry(record.clone()) {
+        Ok(id) => id,
+        Err(error) => return feedback.report(DirectoryKind::Remote, error),
+    };
+    feedback.clear(DirectoryKind::Remote);
     commands
-        .spawn_scene(row_scene(font.0.clone(), name, address))
+        .spawn_scene(row_scene(font.0.clone(), RemoteEntry { id, record }))
         .insert(ChildOf(*list));
     close_form(&mut commands, &mut focus, *form, *add);
 }
 
-fn row_scene(font: Handle<Font>, name: String, address: String) -> impl Scene {
+fn row_scene(font: Handle<Font>, entry: RemoteEntry) -> impl Scene {
+    let name = entry.record.name.clone();
     let name_edit = TextEdit::Insert(name.clone().into());
-    let address_edit = TextEdit::Insert(address.into());
+    let address_edit = TextEdit::Insert(entry.record.address.clone().into());
     bsn! {
         #RemoteRow
-        RemoteRow { title: #ServerTitle, name: #ServerName, address: #ServerAddress }
+        entry
+        RemoteRow { title: #ServerTitle, name: #ServerName, address: #ServerAddress, save: #SaveRemote }
         Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
         Children [
             @FeathersButton
             Node { width: percent(100), min_height: px(36), justify_content: JustifyContent::SpaceBetween, column_gap: px(12), overflow: {Overflow::clip()} }
-            DirectoryDisclosure { row: #RemoteRow, body: #RemoteDetails, indicator: #ExpansionIndicator }
+            DirectoryDisclosure { row: #RemoteRow, body: #RemoteDetails }
+            DirectoryIndicator(#ExpansionIndicator)
             on(toggle_directory_details)
             Children [
                 #ServerTitle
@@ -286,11 +311,20 @@ fn row_scene(font: Handle<Font>, name: String, address: String) -> impl Scene {
                     ]
                 ]
                 --
-                @FeathersButton { @caption: bsn! { @caption("Remove") } }
-                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
-                Node { align_self: AlignSelf::FlexEnd }
-                RemoveServer(#RemoteRow)
-                on(remove_row)
+                Node { justify_content: JustifyContent::FlexEnd, column_gap: px(8) }
+                Children [
+                    @FeathersButton { @caption: bsn! { @caption("Remove") } }
+                    InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
+                    RemoteRowAction(#RemoteRow)
+                    on(remove_row)
+                    --
+                    #SaveRemote
+                    @FeathersButton { @caption: bsn! { @caption("Save") }, @variant: ButtonVariant::Primary }
+                    InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
+                    InteractionDisabled
+                    RemoteRowAction(#RemoteRow)
+                    on(save_row)
+                ]
             ]
         ]
     }
@@ -299,61 +333,104 @@ fn row_scene(font: Handle<Font>, name: String, address: String) -> impl Scene {
 fn sync_remote_rows(
     filter: Single<(Entity, Ref<SearchQuery>), With<RemoteFilter>>,
     inputs: Query<Ref<EditableText>>,
-    mut rows: Query<(Entity, Ref<RemoteRow>, &mut Node, &mut Visibility)>,
+    mut rows: Query<(
+        Entity,
+        &RemoteRow,
+        Ref<RemoteEntry>,
+        &mut Node,
+        &mut Visibility,
+    )>,
     mut labels: Query<&mut Text>,
     parents: Query<&ChildOf>,
+    buttons: Query<Has<InteractionDisabled>, With<RemoteRowAction>>,
     mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
     let (filter_entity, filter) = filter.into_inner();
-    for (entity, row, mut node, mut visibility) in &mut rows {
+    for (entity, row, entry, mut node, mut visibility) in &mut rows {
         let name = inputs.get(row.name).expect("remote name field");
         let address = inputs.get(row.address).expect("remote address field");
-        if !filter.is_changed() && !row.is_added() && !name.is_changed() && !address.is_changed() {
+        if entry.is_changed() || name.is_changed() || address.is_changed() {
+            let enabled = form_values(&name, &address).is_some_and(|draft| draft != entry.record);
+            let disabled = buttons.get(row.save).expect("remote save button");
+            set_button_enabled(&mut commands, row.save, disabled, enabled);
+        }
+        if entry.is_changed() {
+            labels
+                .get_mut(row.title)
+                .expect("remote row title")
+                .0
+                .clone_from(&entry.record.name);
+        } else if !filter.is_changed() {
             continue;
         }
-        let name = name.value().to_string();
-        let address = address.value().to_string();
-        let title = if name.trim().is_empty() {
-            address.trim()
-        } else {
-            name.trim()
-        };
-        let mut label = labels.get_mut(row.title).expect("remote row title");
-        if label.0 != title {
-            label.0 = title.to_owned();
-        }
-        let matches = filter.matches(&name) || filter.matches(&address);
-        let (display, row_visibility) = if matches {
-            (Display::Flex, Visibility::Inherited)
-        } else {
-            (Display::None, Visibility::Hidden)
-        };
-        if node.display != display {
-            node.display = display;
-            *visibility = row_visibility;
-            if !matches
-                && let Some(focused) = focus.get()
-                && parents
-                    .iter_ancestors(focused)
-                    .any(|ancestor| ancestor == entity)
-            {
-                focus.set(filter_entity, FocusCause::Auto);
+        let matches = filter.matches(&entry.record.name) || filter.matches(&entry.record.address);
+        sync_directory_row_visibility(
+            entity,
+            &mut node,
+            &mut visibility,
+            matches,
+            filter_entity,
+            &parents,
+            &mut focus,
+        );
+    }
+}
+
+fn save_row(
+    event: On<Activate>,
+    buttons: Query<&RemoteRowAction>,
+    mut rows: Query<(&RemoteRow, &mut RemoteEntry)>,
+    inputs: Query<&EditableText>,
+    mut feedback: ResMut<DirectoryFeedback>,
+) {
+    let action = buttons.get(event.entity).expect("remote save button");
+    let (row, mut entry) = rows.get_mut(action.0).expect("remote row");
+    let name = inputs.get(row.name).expect("remote name field");
+    let address = inputs.get(row.address).expect("remote address field");
+    let Some(draft) = form_values(name, address).filter(|draft| draft != &entry.record) else {
+        return;
+    };
+    match ConfigDirectory::executable().update_launcher_entry(
+        entry.id,
+        |record: &mut RemoteServerRecord| {
+            if *record != entry.record {
+                return Err(
+                    "server entry changed on disk; reopen the launcher before saving".into(),
+                );
             }
+            *record = draft;
+            Ok(())
+        },
+    ) {
+        Ok(record) => {
+            entry.record = record;
+            feedback.clear(DirectoryKind::Remote);
         }
+        Err(error) => feedback.report(DirectoryKind::Remote, error),
     }
 }
 
 fn remove_row(
     event: On<Activate>,
-    buttons: Query<&RemoveServer>,
+    buttons: Query<&RemoteRowAction>,
+    rows: Query<&RemoteEntry>,
     add: Single<Entity, With<AddServer>>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
+    mut feedback: ResMut<DirectoryFeedback>,
 ) {
     let row = buttons
         .get(event.entity)
         .expect("remove remote row button")
         .0;
+    let entry = rows.get(row).expect("remote row");
+    if let Err(error) =
+        ConfigDirectory::executable().remove_launcher_entry::<RemoteServerRecord>(entry.id)
+    {
+        return feedback.report(DirectoryKind::Remote, error);
+    }
+    feedback.clear(DirectoryKind::Remote);
     focus.set(*add, FocusCause::Auto);
     commands.entity(row).try_despawn();
 }
