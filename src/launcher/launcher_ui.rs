@@ -3,10 +3,7 @@
 use bevy::{
     app::AppExit,
     camera::visibility::VisibilitySystems,
-    ecs::{
-        component::Mutable,
-        template::{EntityTemplate, FromTemplate, OptionTemplate},
-    },
+    ecs::template::{EntityTemplate, FromTemplate, OptionTemplate},
     feathers::{
         FeathersPlugins,
         controls::{
@@ -28,7 +25,7 @@ use bevy::{
     },
     prelude::*,
     scene::{Scene, SceneList},
-    text::{EditableText, EditableTextSystems, FontSourceTemplate, Underline},
+    text::{EditableTextSystems, FontSourceTemplate, Underline},
     ui::UiTransform,
     ui_widgets::{
         Activate, Button, ControlOrientation, RequestClose, ScrollArea, ScrollIntoView,
@@ -43,6 +40,7 @@ use super::{
     local_game::{LocalControl, LocalScreen},
 };
 
+mod category;
 mod controls;
 mod cursor_motion;
 mod cursor_trail;
@@ -54,6 +52,7 @@ mod general;
 mod graphics;
 mod highlight;
 mod local_saves;
+mod markdown;
 mod menu_navigation;
 mod menu_rail;
 mod pause_menu;
@@ -240,20 +239,6 @@ fn launcher_label_with_font(font: Handle<Font>, text: impl Into<String>, size: f
     }
 }
 
-fn category_sidebar_scene() -> impl Scene {
-    const RIGHT_PADDING_PX: f32 = 10.0;
-    const RIGHT_BORDER_PX: f32 = 1.0;
-    const MIN_WIDTH_PX: f32 = search::SEARCH_FIELD_WIDTH_PX + RIGHT_PADDING_PX + RIGHT_BORDER_PX;
-    bsn! {
-        Node {
-            width: percent(30), min_width: px(MIN_WIDTH_PX), max_width: px(260), flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column, row_gap: px(8),
-            padding: {UiRect::right(px(RIGHT_PADDING_PX))}, border: {UiRect::right(px(RIGHT_BORDER_PX))},
-        }
-        BorderColor::all(DIVIDER)
-    }
-}
-
 fn panel_heading_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
     bsn! {
         @launcher_label_with_font(font, title, 16.0)
@@ -261,28 +246,6 @@ fn panel_heading_scene(font: Handle<Font>, title: &'static str) -> impl Scene {
         Pickable::IGNORE
         Underline
         Node { align_self: AlignSelf::FlexStart, flex_shrink: 0.0 }
-    }
-}
-
-fn category_header_button(name: impl Into<String>) -> impl Scene {
-    bsn! {
-        @list_button(name)
-        Node {
-            height: px(34), padding: {UiRect::horizontal(px(4))}, justify_content: JustifyContent::SpaceBetween,
-            border: {UiRect::bottom(px(1))},
-        }
-        BorderColor::all(DIVIDER)
-    }
-}
-
-fn category_entry_button(name: impl Into<String>) -> impl Scene {
-    bsn! {
-        @list_button(name)
-        highlight::Highlight { idle: Color::NONE }
-        Node {
-            height: px(30), padding: {UiRect::horizontal(px(6))}, justify_content: JustifyContent::FlexStart,
-            border_radius: {BorderRadius::all(px(12))}, overflow: {Overflow::clip()},
-        }
     }
 }
 
@@ -538,37 +501,6 @@ fn reveal_focused_tab(event: On<FocusGained>, mut commands: Commands) {
         commands.trigger(ScrollIntoView {
             entity: event.entity,
         });
-    }
-}
-
-// Both a tab switch and closing the Option window hide the pane through its parent.
-fn reset_hidden_option_page<Page: Component, State: Resource<Mutability = Mutable> + Default>(
-    pages: Query<(Entity, &InheritedVisibility), (With<Page>, Changed<InheritedVisibility>)>,
-    children: Query<&Children>,
-    parents: Query<&ChildOf>,
-    mut state: ResMut<State>,
-    mut search_fields: Query<(&mut EditableText, &mut search::SearchQuery)>,
-    mut scroll_positions: Query<&mut ScrollPosition>,
-    mut focus: ResMut<InputFocus>,
-) {
-    for (page, visibility) in &pages {
-        if visibility.get() {
-            continue;
-        }
-        *state = State::default();
-        for child in children.iter_descendants(page) {
-            if let Ok((mut input, mut query)) = search_fields.get_mut(child) {
-                search::clear_search(&mut input, &mut query);
-            }
-            if let Ok(mut scroll) = scroll_positions.get_mut(child) {
-                scroll.0 = Vec2::ZERO;
-            }
-        }
-        if focus.get().is_some_and(|entity| {
-            entity == page || parents.iter_ancestors(entity).any(|parent| parent == page)
-        }) {
-            focus.clear();
-        }
     }
 }
 

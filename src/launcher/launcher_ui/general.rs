@@ -5,11 +5,10 @@ use bevy::{
 use roundo_infrastructure::user_config::{ClientOptionCategory, ClientSettingsConfig};
 
 use super::{
-    ClientConfigStore, category_entry_button, category_header_button, category_sidebar_scene,
+    ClientConfigStore, category,
     graphics::{RENDER_RADIUS_LABEL, voxel_settings_scene},
     highlight::Highlight,
-    launcher_label_with_font, launcher_scroll_area_scene, list_label, panel_heading_scene,
-    reset_hidden_option_page,
+    launcher_label_with_font, launcher_scroll_area_scene,
     search::{SearchQuery, search_field_scene},
     show_node,
 };
@@ -26,7 +25,7 @@ impl Plugin for GeneralPlugin {
             .add_systems(Update, update_general)
             .add_systems(
                 PostUpdate,
-                reset_hidden_option_page::<GeneralPage, GeneralState>
+                category::reset_hidden_page::<GeneralPage, GeneralState>
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(InputFocusSystems::FocusChangeEvents),
             );
@@ -77,67 +76,46 @@ pub(super) fn general_scene(
     let categories = launcher_scroll_area_scene(bsn_list! {
         @graphics_category_scene(font.clone())
         --
-        @category_header_button(AUDIO)
+        @category::header_scene(font.clone(), AUDIO)
         GeneralElement::AudioCategory
         on(select_audio)
-        Children [ @list_label(font.clone(), AUDIO, 16.0) ]
     });
+    let footer = bsn_list! {
+        @launcher_label_with_font(font.clone(), "", 13.0)
+        GeneralStatus
+        Node { display: Display::None }
+        --
+        @search_field_scene(font.clone(), emoji, "Search settings", bsn! { GeneralSearch })
+    };
+    let detail = bsn_list! {
+        @voxel_settings_scene(font.clone(), radius)
+        GeneralElement::Page(SettingsPage::Voxel)
+        Node { display: Display::None }
+        Visibility::Hidden
+        --
+        @launcher_label_with_font(font.clone(), "No audio settings available.", 18.0)
+        GeneralElement::Page(SettingsPage::Audio)
+        Node { display: Display::None }
+        Visibility::Hidden
+    };
     bsn! {
+        @category::layout_scene(font, "Category", categories, footer, detail)
         GeneralPage
-        Node { flex_grow: 1.0, min_height: px(0), min_width: px(0), column_gap: px(12) }
-        Children [
-            @category_sidebar_scene()
-            Children [
-                @panel_heading_scene(font.clone(), "Category")
-                --
-                @{categories}
-                --
-                @launcher_label_with_font(font.clone(), "", 13.0)
-                GeneralStatus
-                Node { display: Display::None }
-                --
-                @search_field_scene(font.clone(), emoji, "Search settings", bsn! { GeneralSearch })
-            ]
-            --
-            Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), min_height: px(0), flex_direction: FlexDirection::Column }
-            Children [
-                @voxel_settings_scene(font.clone(), radius)
-                GeneralElement::Page(SettingsPage::Voxel)
-                Node { display: Display::None }
-                Visibility::Hidden
-                --
-                @launcher_label_with_font(font, "No audio settings available.", 18.0)
-                GeneralElement::Page(SettingsPage::Audio)
-                Node { display: Display::None }
-                Visibility::Hidden
-            ]
-        ]
     }
 }
 
 fn graphics_category_scene(font: Handle<Font>) -> impl Scene {
-    bsn! {
-        GeneralElement::GraphicsCategory
-        Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
+    let entries = bsn! {
+        GeneralElement::GraphicsEntries
         Children [
-            @category_header_button(GRAPHICS)
-            on(toggle_graphics)
-            Children [
-                @list_label(font.clone(), GRAPHICS, 16.0)
-                --
-                @list_label(font.clone(), "−", 18.0)
-                GraphicsIndicator
-            ]
-            --
-            GeneralElement::GraphicsEntries
-            Node { flex_direction: FlexDirection::Column }
-            Children [
-                @category_entry_button(VOXEL)
-                GeneralElement::VoxelEntry
-                on(select_voxel)
-                Children [ @list_label(font, VOXEL, 15.0) ]
-            ]
+            @category::entry_scene(font.clone(), VOXEL)
+            GeneralElement::VoxelEntry
+            on(select_voxel)
         ]
+    };
+    bsn! {
+        @category::group_scene(font, GRAPHICS, bsn! { on(toggle_graphics) }, bsn! { GraphicsIndicator }, entries)
+        GeneralElement::GraphicsCategory
     }
 }
 
@@ -217,8 +195,5 @@ fn update_general(
             highlight.selected = active;
         }
     }
-    let symbol = if collapsed { "+" } else { "−" };
-    if indicator.0 != symbol {
-        indicator.0 = symbol.into();
-    }
+    category::sync_indicator(&mut indicator, collapsed);
 }

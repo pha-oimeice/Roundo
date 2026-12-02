@@ -29,11 +29,10 @@ use super::super::{
     local_input::{LocalBindings, physical_binding},
 };
 use super::{
-    BACKGROUND, DIVIDER, LauncherFont, category_entry_button, category_header_button,
-    category_sidebar_scene,
+    BACKGROUND, DIVIDER, LauncherFont, category,
     highlight::{Highlight, set_button_enabled},
     launcher_label_with_font, launcher_scroll_area_scene, list_button, list_button_with_hit_insets,
-    list_label, panel_heading_scene, reset_hidden_option_page,
+    list_label, panel_heading_scene,
     search::{SearchQuery, search_field_scene},
     show_node,
 };
@@ -66,7 +65,7 @@ impl Plugin for ControlsPlugin {
             )
             .add_systems(
                 PostUpdate,
-                reset_hidden_option_page::<ControlsPage, ControlsState>
+                category::reset_hidden_page::<ControlsPage, ControlsState>
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(InputFocusSystems::FocusChangeEvents),
             );
@@ -169,74 +168,66 @@ pub(super) fn controls_scene(
             category_scene(font.clone(), index, category.name.clone(), actions)
         })
         .collect::<Vec<_>>();
-    let action_list = launcher_scroll_area_scene(bsn_list! { {categories} });
+    let action_list = bsn! {
+        @launcher_scroll_area_scene(bsn_list! { {categories} })
+        on(clear_action_on_blank)
+    };
     let bindings = launcher_scroll_area_scene(bsn_list! {
         BindingRows
         Node { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, flex_shrink: 0.0, column_gap: px(6), row_gap: px(6) }
         Children [ @add_binding_button_scene(font.clone()) ]
     });
-    bsn! {
-        ControlsPage
-        Node { flex_grow: 1.0, min_height: px(0), min_width: px(0), column_gap: px(12) }
+    let footer = bsn_list! {
+        @search_field_scene(font.clone(), emoji, "Search actions by name", bsn! { ActionSearch })
+    };
+    let detail = bsn_list! {
+        Node {
+            flex_direction: FlexDirection::Column, row_gap: px(6),
+            width: percent(100), max_width: vh(50.0 * DEVICE_WINDOW_ASPECT),
+            aspect_ratio: {Some(DEVICE_WINDOW_ASPECT)}, flex_shrink: 0.0,
+            min_height: px(0), padding: {UiRect::all(px(6))},
+            border: {UiRect::all(px(1))},
+        }
+        BorderColor::all(DIVIDER)
         Children [
-            @category_sidebar_scene()
+            @device_tab_list_scene(#KeyboardDevice)
             Children [
-                @panel_heading_scene(font.clone(), "Inputs")
+                #KeyboardDevice
+                @device_tab(font.clone(), Device::Keyboard, "Keyboard")
                 --
-                @{action_list}
-                on(clear_action_on_blank)
+                @device_tab(font.clone(), Device::Mouse, "Mouse")
                 --
-                @search_field_scene(font.clone(), emoji, "Search actions by name", bsn! { ActionSearch })
+                @device_tab(font.clone(), Device::Gamepad, "Gamepad")
             ]
             --
-            Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(8) }
-            Children [
-                Node {
-                    flex_direction: FlexDirection::Column, row_gap: px(6),
-                    width: percent(100), max_width: vh(50.0 * DEVICE_WINDOW_ASPECT),
-                    aspect_ratio: {Some(DEVICE_WINDOW_ASPECT)}, flex_shrink: 0.0,
-                    min_height: px(0), padding: {UiRect::all(px(6))},
-                    border: {UiRect::all(px(1))},
-                }
-                BorderColor::all(DIVIDER)
-                Children [
-                    @device_tab_list_scene(#KeyboardDevice)
-                    Children [
-                        #KeyboardDevice
-                        @device_tab(font.clone(), Device::Keyboard, "Keyboard")
-                        --
-                        @device_tab(font.clone(), Device::Mouse, "Mouse")
-                        --
-                        @device_tab(font.clone(), Device::Gamepad, "Gamepad")
-                    ]
-                    --
-                    @device_panel(Device::Keyboard)
-                    Children [ {KEYBOARD.iter().map(|&key| key_scene(font.clone(), key)).collect::<Vec<_>>()} ]
-                    --
-                    @device_panel(Device::Mouse)
-                    Children [ @mouse_diagram::scene() ]
-                    --
-                    @device_panel(Device::Gamepad)
-                ]
-                --
-                Node {
-                    flex_grow: 1.0, flex_basis: px(0), min_height: px(0),
-                    flex_direction: FlexDirection::Column, row_gap: px(6),
-                    padding: {UiRect::all(px(6))}, border: {UiRect::all(px(1))},
-                }
-                BorderColor::all(DIVIDER)
-                Children [
-                    @panel_heading_scene(font.clone(), "Bindings")
-                    --
-                    @{bindings}
-                ]
-                --
-                @launcher_label_with_font(font.clone(), "", 13.0)
-                BindingStatus
-            ]
+            @device_panel(Device::Keyboard)
+            Children [ {KEYBOARD.iter().map(|&key| key_scene(font.clone(), key)).collect::<Vec<_>>()} ]
             --
-            @capture_overlay_scene(font)
+            @device_panel(Device::Mouse)
+            Children [ @mouse_diagram::scene() ]
+            --
+            @device_panel(Device::Gamepad)
         ]
+        --
+        Node {
+            flex_grow: 1.0, flex_basis: px(0), min_height: px(0),
+            flex_direction: FlexDirection::Column, row_gap: px(6),
+            padding: {UiRect::all(px(6))}, border: {UiRect::all(px(1))},
+        }
+        BorderColor::all(DIVIDER)
+        Children [
+            @panel_heading_scene(font.clone(), "Bindings")
+            --
+            @{bindings}
+        ]
+        --
+        @launcher_label_with_font(font.clone(), "", 13.0)
+        BindingStatus
+    };
+    bsn! {
+        @category::layout_scene(font.clone(), "Inputs", action_list, footer, detail)
+        ControlsPage
+        Children [ @capture_overlay_scene(font) ]
     }
 }
 
@@ -246,32 +237,17 @@ fn category_scene(
     name: String,
     actions: Vec<impl Scene>,
 ) -> impl Scene {
-    bsn! {
-        Node { flex_direction: FlexDirection::Column, flex_shrink: 0.0 }
-        Children [
-            @category_header_button(name.clone())
-            Category(index)
-            on(toggle_category)
-            Children [
-                @list_label(font.clone(), name, 16.0)
-                --
-                @list_label(font, "−", 18.0)
-                CategoryIndicator(index)
-            ]
-            --
-            ActionGroup(index)
-            Node { flex_direction: FlexDirection::Column }
-            Children [ {actions} ]
-        ]
-    }
+    let header = bsn! { Category(index) on(toggle_category) };
+    let indicator = bsn! { CategoryIndicator(index) };
+    let entries = bsn! { ActionGroup(index) Children [ {actions} ] };
+    category::group_scene(font, name, header, indicator, entries)
 }
 
 fn action_scene(font: Handle<Font>, id: String, name: String) -> impl Scene {
     bsn! {
-        @category_entry_button(name.clone())
+        @category::entry_scene(font, name)
         ActionRow(id)
         on(toggle_action)
-        Children [ @list_label(font, name, 15.0) ]
     }
 }
 
@@ -644,10 +620,7 @@ fn update_controls(
         show_node(&mut node, &mut visibility, !is_collapsed(group.0));
     }
     for (category, mut indicator) in &mut indicators {
-        let symbol = if is_collapsed(category.0) { "+" } else { "−" };
-        if indicator.0 != symbol {
-            indicator.0 = symbol.into();
-        }
+        category::sync_indicator(&mut indicator, is_collapsed(category.0));
     }
     for (entity, panel) in &layout.2 {
         let (_, mut node, mut visibility) = elements.get_mut(entity).expect("device panel node");

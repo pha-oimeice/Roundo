@@ -9,6 +9,7 @@ pub(crate) mod catalogue;
 mod error;
 mod handle;
 mod manager;
+pub mod markdown;
 pub mod usd;
 
 pub use crate::ResourceName as AssetName;

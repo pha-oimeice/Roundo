@@ -10,8 +10,8 @@ use roundo_player::{Player, PlayerRegistry};
 use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen};
 use super::{
     BACKGROUND, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
-    cursor_motion::CursorMotion,
-    launcher_label_with_font, launcher_scroll_area_scene, menu_emoji_scene,
+    cursor_motion::CursorMotion, launcher_label_with_font, launcher_scroll_area_scene,
+    menu_emoji_scene,
     menu_navigation::MenuBack,
     menu_rail::{self, RailSide},
     show_node,
@@ -19,6 +19,7 @@ use super::{
 
 mod avatar;
 mod life;
+mod manual;
 mod owned_bodies;
 use owned_bodies::BodyKind;
 
@@ -26,7 +27,8 @@ pub(super) struct GameMenuPlugin;
 
 impl Plugin for GameMenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
+        app.add_plugins(manual::ManualPlugin)
+            .add_systems(OnEnter(LocalScreen::Game), spawn_game_menu)
             .add_systems(
                 Update,
                 (
@@ -66,6 +68,7 @@ fn spawn_game_menu(
     mut commands: Commands,
     font: Res<LauncherFont>,
     emoji_font: Res<MenuEmojiFont>,
+    manual_library: Res<manual::ManualLibrary>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
     players: Query<&Player>,
@@ -79,6 +82,7 @@ fn spawn_game_menu(
         .name
         .clone();
     let side = RailSide::Left;
+    let manual = manual::page_scene(&manual_library, font.clone(), emoji_font.clone());
     commands
         .spawn_scene(bsn! {
             @menu_rail::overlay_scene(side)
@@ -105,8 +109,15 @@ fn spawn_game_menu(
                     PageButton(#ExecutionBodyPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), BodyKind::Record.title(), menu_emoji_scene(emoji_font, "📕", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Record.title(), menu_emoji_scene(emoji_font.clone(), "📕", 27.0))
                     PageButton(#RecordBodyPage)
+                    on(open_page)
+                    --
+                    Node { flex_grow: 1.0 }
+                    Pickable::IGNORE
+                    --
+                    @menu_rail::button_scene(side, font.clone(), manual::TITLE, menu_emoji_scene(emoji_font, "📖", 27.0))
+                    PageButton(#ManualPage)
                     on(open_page)
                 ]
                 --
@@ -124,12 +135,23 @@ fn spawn_game_menu(
                 --
                 #RecordBodyPage
                 @owned_bodies::page_scene(font, BodyKind::Record)
+                --
+                #ManualPage
+                @{manual}
             ]
         })
         .insert(DespawnOnExit(LocalScreen::Game));
 }
 
 fn body_panel_scene(
+    font: Handle<Font>,
+    title: impl Into<String>,
+    contents: impl SceneList,
+) -> impl Scene {
+    page_panel_scene(font, title, bsn_list! { @launcher_scroll_area_scene(contents) })
+}
+
+fn page_panel_scene(
     font: Handle<Font>,
     title: impl Into<String>,
     contents: impl SceneList,
@@ -150,7 +172,7 @@ fn body_panel_scene(
             --
             @content_header_divider_scene()
             --
-            @launcher_scroll_area_scene(contents)
+            {contents}
         ]
     }
 }
