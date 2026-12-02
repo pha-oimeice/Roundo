@@ -9,10 +9,8 @@ use crate::local_coordinate::{
     attributes::LocalCoordinateTransform,
     base::{LocalCoordinateBasePlugin, LocalCoordinateSet},
     data::LocalCoordinate,
-    pcg::{remove_generated_chunk, replace_generated_chunk},
-    physics::{
-        LocalCoordinatePhysicsInterests, LocalCoordinatePhysicsPlugin, LocalCoordinatePhysicsSet,
-    },
+    pcg::{local_chunk_position, remove_generated_chunk},
+    physics::{LocalCoordinatePhysicsInterests, LocalCoordinatePhysicsPlugin},
 };
 use crate::{
     ChunkCoordinate, ChunkGenerator, ChunkId, GeneratedChunk, LocalCoordinateId,
@@ -20,9 +18,8 @@ use crate::{
 };
 use avian3d::prelude::RigidBody;
 use bevy::prelude::{
-    App, Bundle, Commands, Component, IntoScheduleConfigs, Plugin, Query, Res, ResMut, Resource,
-    Startup,
-    SystemSet, Update,
+    App, Bundle, Commands, Component, Entity, IntoScheduleConfigs, Plugin, Query, Res, ResMut,
+    Resource, Startup, SystemSet, Update,
 };
 use generation::{ChunkGenerationJob, ChunkGenerationWorker};
 use roundo_contracts::SceneId;
@@ -146,11 +143,15 @@ impl PcgLocalCoordinate {
 /// Local procedural generation state. Edited chunks are never evicted.
 #[derive(Resource)]
 pub struct LocalCoordinateServerWorld {
-    loaded_chunks: HashMap<LocalCoordinateId, HashMap<ChunkCoordinate, GeneratedChunk>>,
+    loaded_chunks: HashMap<LocalCoordinateId, HashMap<ChunkCoordinate, ResidentGeneration>>,
     generation_plans: HashMap<LocalCoordinateId, GenerationPlan>,
-    generation_jobs: HashSet<ChunkId>,
-    generation_worker: ChunkGenerationWorker,
-    generated_revisions: HashMap<ChunkId, u64>,
+    physics_generation: GenerationLane,
+    render_generation: GenerationLane,
+}
+
+struct ResidentGeneration {
+    generated: GeneratedChunk,
+    version: (u64, u64),
 }
 
 impl Default for LocalCoordinateServerWorld {
@@ -158,10 +159,28 @@ impl Default for LocalCoordinateServerWorld {
         Self {
             loaded_chunks: HashMap::new(),
             generation_plans: HashMap::new(),
-            generation_jobs: HashSet::new(),
-            generation_worker: ChunkGenerationWorker::spawn(),
-            generated_revisions: HashMap::new(),
+            physics_generation: GenerationLane::new("roundo-physics-pcg"),
+            render_generation: GenerationLane::new("roundo-render-pcg"),
         }
+    }
+}
+
+struct GenerationLane {
+    pending: HashSet<(Entity, ChunkId)>,
+    worker: ChunkGenerationWorker,
+}
+
+impl GenerationLane {
+    fn new(thread: &str) -> Self {
+        Self {
+            pending: HashSet::new(),
+            worker: ChunkGenerationWorker::spawn(thread),
+        }
+    }
+
+    fn admission(&self) -> usize {
+        MAX_CHUNKS_GENERATED_PER_TICK
+            .min(MAX_CHUNK_GENERATION_JOBS_IN_FLIGHT.saturating_sub(self.pending.len()))
     }
 }
 
@@ -173,7 +192,7 @@ impl LocalCoordinateServerWorld {
         coordinate: ChunkCoordinate,
     ) -> Option<&GeneratedChunk> {
         let chunks = self.loaded_chunks.get(&local_coordinate_id)?;
-        return chunks.get(&coordinate);
+        chunks.get(&coordinate).map(|resident| &resident.generated)
     }
 
     /// Returns the number of retained generated chunks for one coordinate.

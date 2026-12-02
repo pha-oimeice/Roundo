@@ -15,9 +15,14 @@ impl LocalCoordinate {
     /// Observes renderable loaded Chunks without exposing the backing map or Chunk layout.
     pub fn loaded_chunk_views(&self) -> impl Iterator<Item = LocalCoordinateChunkView<'_>> {
         self.chunks.iter().filter_map(|(position, chunk)| {
+            if chunk.is_empty() {
+                return None;
+            }
             chunk.compressed_svo().map(|svo| LocalCoordinateChunkView {
                 position: *position,
                 revision: chunk.content_revision,
+                coordinate_installation: self.incarnation,
+                installation_revision: chunk.installation_revision,
                 svo,
             })
         })
@@ -93,10 +98,16 @@ impl LocalCoordinate {
             return false;
         }
 
-        self.chunks.insert(chunk_position, Chunk::default());
+        self.content_revision = self.content_revision.wrapping_add(1);
+        self.chunks.insert(
+            chunk_position,
+            Chunk {
+                installation_revision: self.content_revision,
+                ..Default::default()
+            },
+        );
         self.changed_chunks.insert(chunk_position);
         self.physics_dirty_chunks.insert(chunk_position);
-        self.content_revision = self.content_revision.wrapping_add(1);
         true
     }
 
@@ -120,11 +131,12 @@ impl LocalCoordinate {
             current_chunk.map_or(1, |current| current.content_revision.wrapping_add(1));
         let previous_count = current_chunk.map_or(0, |chunk| chunk.solid_count);
         self.adjust_chunk_weight(chunk_position, previous_count, chunk.solid_count);
+        self.content_revision = self.content_revision.wrapping_add(1);
+        chunk.installation_revision = self.content_revision;
         chunk.content_revision = next_chunk_revision;
         self.chunks.insert(chunk_position, chunk);
         self.changed_chunks.insert(chunk_position);
         self.physics_dirty_chunks.insert(chunk_position);
-        self.content_revision = self.content_revision.wrapping_add(1);
         self.refresh_center_of_mass();
     }
 

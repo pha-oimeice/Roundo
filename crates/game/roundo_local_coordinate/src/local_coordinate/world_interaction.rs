@@ -2,9 +2,13 @@
 //! Registration is real, but it does not certify generation/collider readiness.
 use super::{
     LocalCoordinate, LocalCoordinateIdentity, PhysicsDemandBudget, PhysicsDemandRegion,
-    VoxelEditBudget,
+    VoxelEditBudget, static_barriers::StaticChunkBarriers,
 };
 use crate::LocalCoordinateId;
+use avian3d::{
+    collider_tree::{ColliderTreeProxyKey, ColliderTrees},
+    prelude::{Collider, RigidBody},
+};
 use bevy::{
     ecs::{
         lifecycle::HookContext,
@@ -107,8 +111,7 @@ impl Runtime {
             .flatten()
             .filter_map(|id| {
                 let demand = self.demands.get(id)?;
-                validate_installation(self.world, demand.coordinate, coordinate, identity)
-                    .ok()?;
+                validate_installation(self.world, demand.coordinate, coordinate, identity).ok()?;
                 Some(demand.region)
             })
             .collect()
@@ -221,9 +224,7 @@ pub(super) fn validate_installation(
     coordinate: &LocalCoordinate,
     identity: &LocalCoordinateIdentity,
 ) -> Result<(), WorldInteractionError> {
-    if token.world != world
-        || coordinate.incarnation != Some(token)
-        || identity.0 != token.identity
+    if token.world != world || coordinate.incarnation != Some(token) || identity.0 != token.identity
     {
         return Err(WorldInteractionError::InvalidCoordinate);
     }
@@ -244,7 +245,10 @@ pub struct LocalPhysicsDemands<'w, 's> {
             Option<&'static super::physics::LocalCoordinatePhysicsState>,
         ),
     >,
-    colliders: Query<'w, 's, (), With<avian3d::prelude::Collider>>,
+    colliders: Query<'w, 's, &'static ColliderTreeProxyKey, With<Collider>>,
+    collider_trees: Option<Res<'w, ColliderTrees>>,
+    barriers: Option<Res<'w, StaticChunkBarriers>>,
+    bodies: Query<'w, 's, &'static RigidBody>,
 }
 impl LocalPhysicsDemands<'_, '_> {
     pub fn budgets(&self) -> Result<WorldInteractionRuntimeBudgets, WorldInteractionError> {
@@ -312,6 +316,10 @@ impl LocalPhysicsDemands<'_, '_> {
             .region(region.minimum(), region.maximum())
             .map_err(|_| WorldInteractionError::InvalidRegion)
     }
+    /// Requests a region that its source is expected to resolve, including
+    /// explicit air results. Static coordinates temporarily block requested
+    /// positions without usable collision; do not request out-of-domain space
+    /// from a source that cannot resolve it.
     pub fn register(
         &mut self,
         coordinate: CoordinateIncarnation,
@@ -404,12 +412,93 @@ impl LocalPhysicsDemands<'_, '_> {
             .coordinates
             .get(coordinate.entity)
             .map_err(|_| WorldInteractionError::InvalidCoordinate)?;
-        Ok(
-            if state.is_some_and(|state| state.region_ready(lc, region, &self.colliders)) {
-                PhysicsRegionReadiness::Ready
-            } else {
-                PhysicsRegionReadiness::NotReady
-            },
-        )
+        let ready = state
+            .zip(self.collider_trees.as_deref())
+            .is_some_and(|(state, trees)| state.region_ready(lc, region, &self.colliders, trees));
+        Ok(if ready {
+            PhysicsRegionReadiness::Ready
+        } else {
+            PhysicsRegionReadiness::NotReady
+        })
+    }
+
+    /// Tests an inclusive voxel box inside an active demand, without mistaking
+    /// an ungenerated chunk for air. Startup can use this before spawning a body.
+    pub fn voxel_box_clear(
+        &self,
+        id: PhysicsDemandId,
+        minimum: IVec3,
+        maximum: IVec3,
+    ) -> Result<bool, WorldInteractionError> {
+        let (coordinate, region) = self.demand(id)?;
+        self.validate_coordinate(coordinate)?;
+        let (lc, _, _) = self
+            .coordinates
+            .get(coordinate.entity)
+            .map_err(|_| WorldInteractionError::InvalidCoordinate)?;
+        let chunk = |position: IVec3| {
+            IVec3::from_array(
+                position
+                    .to_array()
+                    .map(|axis| axis.div_euclid(super::data::CHUNK_EDGE_LENGTH)),
+            )
+        };
+        if !minimum.cmple(maximum).all()
+            || !chunk(minimum).cmpge(region.minimum()).all()
+            || !chunk(maximum).cmple(region.maximum()).all()
+        {
+            return Err(WorldInteractionError::InvalidRegion);
+        }
+        for x in minimum.x..=maximum.x {
+            for y in minimum.y..=maximum.y {
+                for z in minimum.z..=maximum.z {
+                    let position = IVec3::new(x, y, z);
+                    if !lc.chunks.contains_key(&chunk(position)) || lc.voxel(position).is_some() {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Checks that an active static demand's subregion has collision coverage
+    /// before a body sweeps through it. Real geometry, confirmed air, or an
+    /// already queryable box can cover a position; this never waits on a job.
+    pub fn static_motion_covered(
+        &self,
+        id: PhysicsDemandId,
+        region: PhysicsDemandRegion,
+    ) -> Result<bool, WorldInteractionError> {
+        let (coordinate, requested) = self.demand(id)?;
+        self.validate_coordinate(coordinate)?;
+        self.checked_region(region)?;
+        if !region.minimum().cmpge(requested.minimum()).all()
+            || !region.maximum().cmple(requested.maximum()).all()
+        {
+            return Err(WorldInteractionError::InvalidRegion);
+        }
+        let owner = coordinate.entity();
+        if !self.bodies.get(owner).is_ok_and(RigidBody::is_static) {
+            return Err(WorldInteractionError::InvalidCoordinate);
+        }
+        let (lc, _, state) = self
+            .coordinates
+            .get(owner)
+            .map_err(|_| WorldInteractionError::InvalidCoordinate)?;
+        let trees = self
+            .collider_trees
+            .as_deref()
+            .ok_or(WorldInteractionError::Unavailable)?;
+        let barriers = self
+            .barriers
+            .as_deref()
+            .ok_or(WorldInteractionError::Unavailable)?;
+        Ok(region.positions().all(|position| {
+            (lc.chunks.contains_key(&position)
+                && state
+                    .is_some_and(|state| state.has_coverage(lc, position, &self.colliders, trees)))
+                || barriers.queryable(coordinate, position, &self.colliders, trees)
+        }))
     }
 }

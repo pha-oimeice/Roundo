@@ -1,29 +1,23 @@
 //! Converts procedurally generated chunks into local-coordinate storage.
 
 use crate::local_coordinate::data::{CHUNK_EDGE_LENGTH, Chunk, LocalCoordinate};
-use crate::{AtomicVoxelRegistry, ChunkCoordinate, GeneratedChunk};
+use crate::{AtomicVoxelId, ChunkCoordinate, GeneratedChunk};
 use bevy::prelude::IVec3;
 
-/// Materializes registered nonempty voxels from a generated chunk.
-pub(crate) fn replace_generated_chunk(
-    local_coordinate: &mut LocalCoordinate,
-    coordinate: ChunkCoordinate,
+/// Builds the editable tree and, when requested, its immutable render snapshot.
+pub(super) fn build_generated_chunk(
     chunk: &GeneratedChunk,
-    voxels: &AtomicVoxelRegistry,
-) -> bool {
-    let Some(chunk_position) = local_chunk_position(coordinate) else {
-        return false;
-    };
-
+    solid: AtomicVoxelId,
+    cache_render: bool,
+) -> Chunk {
     let mut stored_chunk = Chunk::default();
-    for (local, material) in chunk.nonempty_voxels() {
-        stored_chunk.set_voxel(
-            IVec3::from_array(local.map(|axis| axis as i32)),
-            voxels.generated_voxel(material),
-        );
+    for (local, _) in chunk.nonempty_voxels() {
+        stored_chunk.set_voxel(IVec3::from_array(local.map(|axis| axis as i32)), solid);
     }
-    local_coordinate.replace_chunk(chunk_position, stored_chunk);
-    true
+    if cache_render && !stored_chunk.is_empty() {
+        stored_chunk.read_only_svo();
+    }
+    stored_chunk
 }
 
 /// Removes a generated chunk when its coordinate fits local storage.

@@ -6,6 +6,7 @@ pub(super) fn extract_loaded_chunks(
     mut extracted: ResMut<ExtractedChunks>,
     chunks: Extract<
         Query<(
+            Entity,
             &LocalCoordinateIdentity,
             Ref<LocalCoordinate>,
             Ref<GlobalTransform>,
@@ -17,7 +18,7 @@ pub(super) fn extract_loaded_chunks(
     extracted.changes.clear();
     let mut observed_local_coordinates = std::collections::HashSet::new();
 
-    for (identity, local_coordinate, global_transform, view) in &chunks {
+    for (owner, identity, local_coordinate, global_transform, view) in &chunks {
         let local_coordinate_id = identity.0;
         let view = view.map(|view| view.for_installation(&local_coordinate, local_coordinate_id));
         observed_local_coordinates.insert(local_coordinate_id);
@@ -52,8 +53,14 @@ pub(super) fn extract_loaded_chunks(
             if view.is_some_and(|view| !view.contains(coordinate)) {
                 continue;
             }
-            current.insert(coordinate, chunk.revision);
-            if previous.get(&coordinate) == Some(&chunk.revision) && !transform_changed {
+            let revision = ChunkRenderVersion {
+                owner,
+                installation: chunk.coordinate_installation,
+                load: chunk.installation_revision,
+                content: chunk.revision,
+            };
+            current.insert(coordinate, revision);
+            if previous.get(&coordinate) == Some(&revision) && !transform_changed {
                 continue;
             }
             let chunk_translation = bevy::math::Affine3A::from_translation(
@@ -67,7 +74,7 @@ pub(super) fn extract_loaded_chunks(
                         local_coordinate_id,
                         coordinate,
                     },
-                    revision: chunk.revision,
+                    revision,
                     svo: Arc::clone(chunk.svo),
                     world_from_chunk: Mat4::from(world_from_chunk).to_cols_array(),
                 }));

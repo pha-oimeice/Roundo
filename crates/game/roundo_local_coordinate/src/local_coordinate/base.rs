@@ -24,14 +24,12 @@ pub struct LocalCoordinatePresentationPlugin;
 
 impl Plugin for LocalCoordinatePresentationPlugin {
     fn build(&self, app: &mut App) {
-        use super::physics::{LocalCoordinatePhysicsPlugin, LocalCoordinatePhysicsSet};
+        use super::physics::LocalCoordinatePhysicsPlugin;
         app.init_resource::<RenderChunkCache>()
             .add_plugins((LocalCoordinateBasePlugin, LocalCoordinatePhysicsPlugin))
             .add_systems(
                 Update,
-                clear_chunk_changes
-                    .after(LocalCoordinateSet::RebuildIndex)
-                    .after(LocalCoordinatePhysicsSet::Sync),
+                clear_chunk_changes.after(LocalCoordinateSet::RebuildIndex),
             );
     }
 }
@@ -47,8 +45,16 @@ fn cache_render_chunks(mut coordinates: Query<&mut LocalCoordinate>) {
             .copied()
             .collect::<Vec<_>>();
         for position in dirty {
-            if let Some(chunk) = coordinate.chunks.get_mut(&position) {
-                chunk.read_only_svo();
+            if coordinate
+                .chunks
+                .get(&position)
+                .is_some_and(|chunk| !chunk.is_empty() && chunk.compressed_svo().is_none())
+            {
+                coordinate
+                    .chunks
+                    .get_mut(&position)
+                    .unwrap()
+                    .read_only_svo();
             }
         }
     }

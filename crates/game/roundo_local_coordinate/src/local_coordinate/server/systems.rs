@@ -1,6 +1,12 @@
 //! Bounded local PCG work shared by render and collider interests.
 use super::*;
-use bevy::prelude::{Entity, Insert, On};
+use crate::{AtomicVoxelRegistry, SOLID_MATERIAL_ID, local_coordinate::RenderChunkCache};
+use bevy::{
+    prelude::{Insert, On},
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
+};
+use generation::ChunkGenerationResult;
+use std::ops::RangeInclusive;
 
 impl Plugin for LocalCoordinateServerPlugin {
     fn build(&self, app: &mut App) {
@@ -17,7 +23,6 @@ impl Plugin for LocalCoordinateServerPlugin {
                     LocalCoordinateServerSet::Prepare,
                     LocalCoordinateSet::RebuildIndex,
                     LocalCoordinateServerSet::Commit,
-                    LocalCoordinatePhysicsSet::Sync,
                 )
                     .chain(),
             )
@@ -40,12 +45,15 @@ struct GeneratedLocalCoordinates(Vec<PcgLocalCoordinate>);
 
 #[derive(Default)]
 pub(super) struct GenerationPlan {
-    desired: HashSet<ChunkCoordinate>,
+    epoch: Arc<()>,
     physics: HashSet<ChunkCoordinate>,
     view: Option<PcgRenderView>,
+    nonempty: Option<[RangeInclusive<i64>; 3]>,
+    planned_view: Option<PcgRenderView>,
+    render_plan: Option<Task<VecDeque<ChunkCoordinate>>>,
     pending_physics: VecDeque<ChunkCoordinate>,
     pending_render: VecDeque<ChunkCoordinate>,
-    evicting: VecDeque<ChunkCoordinate>,
+    residents: VecDeque<ChunkCoordinate>,
 }
 
 impl GenerationPlan {
@@ -54,47 +62,42 @@ impl GenerationPlan {
         physics: HashSet<ChunkCoordinate>,
         view: Option<PcgRenderView>,
         generator: &dyn ChunkGenerator,
-        loaded: &HashMap<ChunkCoordinate, GeneratedChunk>,
     ) {
-        if self.physics == physics && self.view == view {
-            return;
+        if self.physics != physics {
+            let mut pending = physics.iter().copied().collect::<Vec<_>>();
+            pending.sort_unstable();
+            self.physics = physics;
+            self.pending_physics = pending.into();
         }
-        self.view = view;
-        let desired = physics
-            .iter()
-            .copied()
-            .chain(
-                view.into_iter()
-                    .flat_map(|view| view.positions(generator.potentially_nonempty_chunks())),
-            )
-            .collect::<HashSet<_>>();
-        if self.physics == physics && self.desired == desired {
-            return;
+        if self.view != view {
+            self.view = view;
+            self.nonempty = view.map(|_| generator.potentially_nonempty_chunks());
         }
-        let (mut pending_physics, mut pending_render): (Vec<_>, Vec<_>) = desired
-            .iter()
-            .copied()
-            .filter(|position| !loaded.contains_key(position))
-            .partition(|position| physics.contains(position));
-        pending_physics.sort_unstable();
-        if let Some(view) = view {
-            pending_render.sort_unstable_by(|&a, &b| {
-                view.distance_squared(a)
-                    .total_cmp(&view.distance_squared(b))
-                    .then(a.cmp(&b))
-            });
+        if let Some(positions) = self.render_plan.as_mut().and_then(check_ready) {
+            self.render_plan = None;
+            self.pending_render = positions;
         }
-        let mut evicting = loaded
-            .keys()
-            .filter(|position| !desired.contains(*position))
-            .copied()
-            .collect::<Vec<_>>();
-        evicting.sort_unstable();
-        self.desired = desired;
-        self.physics = physics;
-        self.pending_physics = pending_physics.into();
-        self.pending_render = pending_render.into();
-        self.evicting = evicting.into();
+        if self.render_plan.is_none() && self.planned_view != view {
+            self.planned_view = view;
+            if let Some((view, bounds)) = view.zip(self.nonempty.clone()) {
+                self.render_plan = Some(AsyncComputeTaskPool::get().spawn(async move {
+                    let mut positions = view.positions(bounds).collect::<Vec<_>>();
+                    positions.sort_unstable_by(|&a, &b| {
+                        view.distance_squared(a)
+                            .total_cmp(&view.distance_squared(b))
+                            .then(a.cmp(&b))
+                    });
+                    positions.into()
+                }));
+            } else {
+                self.pending_render.clear();
+            }
+        }
+    }
+
+    fn wants(&self, position: ChunkCoordinate) -> bool {
+        self.physics.contains(&position)
+            || wants_render(self.view, self.nonempty.as_ref(), position)
     }
 
     fn retry(&mut self, position: ChunkCoordinate) {
@@ -106,6 +109,16 @@ impl GenerationPlan {
     }
 }
 
+fn wants_render(
+    view: Option<PcgRenderView>,
+    nonempty: Option<&[RangeInclusive<i64>; 3]>,
+    position: ChunkCoordinate,
+) -> bool {
+    view.zip(nonempty).is_some_and(|(view, bounds)| {
+        (0..3).all(|axis| bounds[axis].contains(&position[axis])) && view.contains(position)
+    })
+}
+
 fn invalidate_installed_coordinate(
     event: On<Insert<LocalCoordinate>>,
     coordinates: Query<&PcgLocalCoordinate>,
@@ -114,9 +127,6 @@ fn invalidate_installed_coordinate(
     if let Ok(generated) = coordinates.get(event.entity) {
         world.loaded_chunks.remove(&generated.id);
         world.generation_plans.remove(&generated.id);
-        world
-            .generated_revisions
-            .retain(|id, _| id.local_coordinate_id != generated.id);
     }
 }
 
@@ -134,6 +144,8 @@ fn prepare_generated_chunks(
     mut world: ResMut<LocalCoordinateServerWorld>,
     mut physics_interests: ResMut<LocalCoordinatePhysicsInterests>,
     demands: Option<Res<super::super::world_interaction::Runtime>>,
+    voxels: Res<AtomicVoxelRegistry>,
+    render_cache: Option<Res<RenderChunkCache>>,
     mut coordinates: Query<(
         Entity,
         &PcgLocalCoordinate,
@@ -144,12 +156,13 @@ fn prepare_generated_chunks(
 ) {
     let mut active = HashSet::new();
     let mut desired_physics = HashMap::new();
-    let mut budget = MAX_CHUNKS_GENERATED_PER_TICK
-        .min(MAX_CHUNK_GENERATION_JOBS_IN_FLIGHT.saturating_sub(world.generation_jobs.len()));
-    let mut physics_budget = demands.as_ref().map_or(budget, |demands| {
-        demands.physics_budget().generate_per_tick()
-    });
-    let worker = world.generation_worker.clone();
+    let mut physics_budget = world.physics_generation.admission();
+    if let Some(demands) = demands.as_ref() {
+        physics_budget = physics_budget.min(demands.physics_budget().generate_per_tick());
+    }
+    let mut render_budget = world.render_generation.admission();
+    let solid = voxels.generated_voxel(SOLID_MATERIAL_ID);
+    let cache_render = render_cache.is_some();
     for (entity, generated, mut coordinate, identity, view) in &mut coordinates {
         active.insert(generated.id);
         let requested = demands
@@ -173,136 +186,156 @@ fn prepare_generated_chunks(
         let LocalCoordinateServerWorld {
             loaded_chunks,
             generation_plans,
-            generation_jobs,
-            generated_revisions,
-            ..
+            physics_generation,
+            render_generation,
         } = &mut *world;
         let loaded = loaded_chunks.entry(generated.id).or_default();
         let plan = generation_plans.entry(generated.id).or_default();
-        plan.reconcile(physics, view, generated.generator.as_ref(), loaded);
-        for position in plan
-            .evicting
-            .drain(..plan.evicting.len().min(MAX_CHUNKS_EVICTED_PER_TICK))
-        {
-            let id = ChunkId {
-                local_coordinate_id: generated.id,
-                coordinate: position,
-            };
-            let local = super::super::pcg::local_chunk_position(position)
-                .expect("loaded chunk has a local position");
-            if coordinate
-                .chunks
-                .get(&local)
-                .map(|chunk| chunk.content_revision)
-                != generated_revisions.get(&id).copied()
-            {
+        plan.reconcile(physics, view, generated.generator.as_ref());
+        // Bound retention work even when the view changes by a large distance.
+        for _ in 0..plan.residents.len().min(MAX_CHUNKS_EVICTED_PER_TICK) {
+            let position = plan.residents.pop_front().expect("bounded residency scan");
+            if plan.wants(position) {
+                plan.residents.push_back(position);
                 continue;
             }
-            loaded.remove(&position);
-            generated_revisions.remove(&id);
-            remove_generated_chunk(&mut coordinate, position);
+            let local = local_chunk_position(position).expect("loaded chunk has a local position");
+            let resident = loaded.remove(&position).expect("tracked generated chunk");
+            if coordinate.chunks.get(&local).is_some_and(|chunk| {
+                (chunk.installation_revision, chunk.content_revision) == resident.version
+            }) {
+                remove_generated_chunk(&mut coordinate, position);
+            }
         }
-        while budget > 0 {
-            let physics = physics_budget > 0 && !plan.pending_physics.is_empty();
-            let pending = if physics {
-                &mut plan.pending_physics
+        let render_view = plan.view;
+        let nonempty = plan.nonempty.as_ref();
+        for (pending, lane, budget, render) in [
+            (
+                &mut plan.pending_physics,
+                physics_generation,
+                &mut physics_budget,
+                false,
+            ),
+            (
+                &mut plan.pending_render,
+                render_generation,
+                &mut render_budget,
+                true,
+            ),
+        ] {
+            let inspection_limit = if render {
+                MAX_CHUNKS_EVICTED_PER_TICK
             } else {
-                &mut plan.pending_render
+                pending.len()
             };
-            let Some(position) = pending.pop_front() else {
-                break;
-            };
-            if loaded.contains_key(&position) {
-                continue;
-            }
-            let id = ChunkId {
-                local_coordinate_id: generated.id,
-                coordinate: position,
-            };
-            if !generation_jobs.insert(id) {
-                continue;
-            }
-            if worker
-                .submit(ChunkGenerationJob {
-                    id,
-                    generator: generated.generator.clone(),
-                    installation: coordinate.incarnation,
-                })
-                .is_err()
-            {
-                generation_jobs.remove(&id);
-                pending.push_front(position);
-                log::error!("local chunk generation worker is closed");
-                break;
-            }
-            budget -= 1;
-            if physics {
-                physics_budget -= 1;
+            for _ in 0..inspection_limit {
+                if *budget == 0 {
+                    break;
+                }
+                let Some(position) = pending.pop_front() else {
+                    break;
+                };
+                if render && !wants_render(render_view, nonempty, position) {
+                    continue;
+                }
+                let local =
+                    local_chunk_position(position).expect("desired chunk has a local position");
+                if coordinate.chunks.contains_key(&local) {
+                    continue;
+                }
+                let id = ChunkId {
+                    local_coordinate_id: generated.id,
+                    coordinate: position,
+                };
+                if !lane.pending.insert((entity, id)) {
+                    continue;
+                }
+                if lane
+                    .worker
+                    .submit(ChunkGenerationJob {
+                        id,
+                        owner: entity,
+                        epoch: Arc::clone(&plan.epoch),
+                        generator: generated.generator.clone(),
+                        installation: coordinate.incarnation,
+                        solid,
+                        cache_render,
+                    })
+                    .is_err()
+                {
+                    lane.pending.remove(&(entity, id));
+                    pending.push_front(position);
+                    log::error!("local chunk generation worker is closed");
+                    break;
+                }
+                *budget -= 1;
             }
         }
     }
     world.loaded_chunks.retain(|id, _| active.contains(id));
     world.generation_plans.retain(|id, _| active.contains(id));
-    world
-        .generated_revisions
-        .retain(|id, _| active.contains(&id.local_coordinate_id));
     if !physics_interests.matches(&desired_physics) {
         physics_interests.replace(desired_physics);
     }
 }
 // Publishes only results that still correspond to a pending and desired chunk.
 fn commit_generated_chunks(
-    voxels: Option<Res<crate::AtomicVoxelRegistry>>,
+    voxels: Res<AtomicVoxelRegistry>,
     mut world: ResMut<LocalCoordinateServerWorld>,
     mut local_coordinates: Query<(&PcgLocalCoordinate, &mut LocalCoordinate)>,
 ) {
-    let worker = world.generation_worker.clone();
+    let solid = voxels.generated_voxel(SOLID_MATERIAL_ID);
     for _ in 0..MAX_CHUNKS_GENERATED_PER_TICK {
-        let Some(result) = worker.try_receive() else {
+        let Some(result) = take_generated(&mut world.physics_generation)
+            .or_else(|| take_generated(&mut world.render_generation))
+        else {
             break;
         };
         let id = result.id;
-        let was_pending = world.generation_jobs.remove(&id);
-        let generation_plan = world.generation_plans.get(&id.local_coordinate_id);
-        let still_desired =
-            generation_plan.is_some_and(|plan| plan.desired.contains(&id.coordinate));
-        let loaded_chunks = world.loaded_chunks.get(&id.local_coordinate_id);
-        let already_loaded =
-            loaded_chunks.is_some_and(|chunks| chunks.contains_key(&id.coordinate));
-        if !was_pending || !still_desired || already_loaded {
-            continue;
-        }
-        let Some((_, mut local_coordinate)) = local_coordinates
-            .iter_mut()
-            .find(|(generated, _)| generated.id == id.local_coordinate_id)
-        else {
+        let Some(plan) = world.generation_plans.get_mut(&id.local_coordinate_id) else {
             continue;
         };
-        let builtin;
-        let voxels = if let Some(voxels) = voxels.as_deref() {
-            voxels
-        } else {
-            builtin = crate::AtomicVoxelRegistry::builtin();
-            &builtin
+        if !plan.wants(id.coordinate) {
+            continue;
+        }
+        let Ok((generated, mut coordinate)) = local_coordinates.get_mut(result.owner) else {
+            continue;
         };
-        if result.installation != local_coordinate.incarnation {
-            if let Some(plan) = world.generation_plans.get_mut(&id.local_coordinate_id) {
-                plan.retry(id.coordinate);
-            }
+        if generated.id != id.local_coordinate_id {
             continue;
         }
-        if !replace_generated_chunk(&mut local_coordinate, id.coordinate, &result.chunk, voxels) {
+        let position =
+            local_chunk_position(id.coordinate).expect("generated chunk fits local coordinates");
+        if coordinate.chunks.contains_key(&position) {
             continue;
         }
-        let position = super::super::pcg::local_chunk_position(id.coordinate)
-            .expect("installed generated chunk fits local coordinates");
-        world
-            .generated_revisions
-            .insert(id, local_coordinate.chunks[&position].content_revision);
+        if !Arc::ptr_eq(&plan.epoch, &result.epoch)
+            || !Arc::ptr_eq(&generated.generator, &result.generator)
+            || result.installation != coordinate.incarnation
+            || result.solid != solid
+        {
+            plan.retry(id.coordinate);
+            continue;
+        }
+        coordinate.replace_chunk(position, result.stored);
+        plan.residents.push_back(id.coordinate);
+        let installed = &coordinate.chunks[&position];
         world
             .loaded_chunks
             .entry(id.local_coordinate_id)
             .or_default()
-            .insert(id.coordinate, result.chunk);
+            .insert(
+                id.coordinate,
+                ResidentGeneration {
+                    generated: result.chunk,
+                    version: (installed.installation_revision, installed.content_revision),
+                },
+            );
     }
+}
+
+fn take_generated(lane: &mut GenerationLane) -> Option<ChunkGenerationResult> {
+    let result = lane.worker.try_receive()?;
+    assert!(lane.pending.remove(&(result.owner, result.id)));
+    Some(result)
 }

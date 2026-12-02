@@ -1,5 +1,5 @@
 use super::super::local_game::{
-    LocalControl, LocalLogin, LocalScreen, install_save_terrain, start_local_player,
+    LocalControl, LocalLogin, LocalScreen, LocalTerrain, install_save_terrain, start_local_player,
 };
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
@@ -129,6 +129,9 @@ struct LoadAsRoot;
 
 #[derive(Clone, Component, Default)]
 struct LocalLoadingView;
+
+#[derive(Clone, Component, Default)]
+struct LocalLoadingStatus;
 
 pub(super) fn local_save_list_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
     let rows = ConfigDirectory::executable()
@@ -650,6 +653,7 @@ fn show_loading_view(
             @launcher_label_with_font(font.clone(), title, 18.0)
             --
             @launcher_label_with_font(font.clone(), "Generating terrain…", 16.0)
+            LocalLoadingStatus
             --
             @FeathersButton { @caption: bsn! { @caption("Back to Launcher") } }
             InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
@@ -676,13 +680,21 @@ pub(super) fn return_to_launcher(_: On<Activate>, mut next: ResMut<NextState<Loc
 
 fn dismiss_loading_view_when_ready(
     control: Res<LocalControl>,
+    terrain: Res<LocalTerrain>,
     loading: Option<Single<Entity, With<LocalLoadingView>>>,
+    status: Option<Single<&mut Text, With<LocalLoadingStatus>>>,
     parents: Query<&ChildOf>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
     let Some(loading) = loading else { return };
     if *control == LocalControl::Loading {
+        if terrain.is_changed()
+            && terrain.spawn_blocked
+            && let Some(mut status) = status
+        {
+            status.0 = "Terrain blocks the player spawn position.".into();
+        }
         return;
     }
     if let Some(focused) = focus.get()

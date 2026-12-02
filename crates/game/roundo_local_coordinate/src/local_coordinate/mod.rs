@@ -21,6 +21,7 @@ mod pcg;
 mod physics;
 mod raycast;
 mod server;
+mod static_barriers;
 mod test;
 mod transform;
 mod virtual_chunk;
@@ -56,6 +57,7 @@ pub use server::{
     DEFAULT_PCG_LOCAL_COORDINATE_ID, LocalCoordinateServerPlugin, LocalCoordinateServerSet,
     LocalCoordinateServerWorld, PcgLocalCoordinate, PcgRenderView,
 };
+pub use static_barriers::StaticChunkBarrierSync;
 pub use virtual_chunk::{
     ChunkReference, VIRTUAL_CHUNK_EDGE_LENGTH, VirtualChunkCoordinate, VirtualChunkIndex,
     virtual_chunk_coordinate_for_position,

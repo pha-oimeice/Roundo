@@ -5,12 +5,23 @@
 //! Rebuild work is queued and bounded per Bevy update; collider state may lag
 //! voxel mutations while that queue drains.
 
-use crate::local_coordinate::data::{CHUNK_EDGE_LENGTH, Chunk, LocalCoordinate};
+use crate::local_coordinate::{
+    chunk::ChunkOccupancy,
+    data::{CHUNK_EDGE_LENGTH, Chunk, LocalCoordinate},
+};
 use crate::{LocalCoordinateId, LocalCoordinateIdentity};
-use avian3d::{math::RVector, prelude::Collider};
-use bevy::prelude::{
-    App, ChildOf, Commands, Component, DetectChanges, DetectChangesMut, Entity, IVec3,
-    IntoScheduleConfigs, Plugin, Query, Res, Resource, SystemSet, Transform, Update, Without,
+use avian3d::{
+    collider_tree::{ColliderTreeProxyKey, ColliderTrees},
+    math::RVector,
+    prelude::{Collider, PhysicsSystems},
+};
+use bevy::{
+    prelude::{
+        App, ChildOf, Commands, Component, DetectChanges, DetectChangesMut, Discard, Entity,
+        FixedPostUpdate, IVec3, IntoScheduleConfigs, On, Plugin, Query, Res, Resource, Transform,
+        With,
+    },
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -18,30 +29,23 @@ const MAX_COLLIDER_CHUNKS_PER_UPDATE: usize = 32;
 
 /// Derives one chunk-local child collider for each relevant nonempty chunk.
 ///
-/// Systems run in [`Update`] and process at most 32 queued chunks per coordinate
-/// per update. Empty, removed, or no-longer-relevant chunks have their collider
-/// entities despawned. Generated colliders are children of the coordinate owner,
-/// so the owner's transform and rigid body define their world-space placement.
+/// Builds meshes from owned voxel snapshots on the async pool and publishes
+/// completed shapes before Avian's fixed-step preparation. The installed shape
+/// remains active during a rebuild. Published colliders are children of the
+/// coordinate owner, which supplies their transform and rigid body.
 pub struct LocalCoordinatePhysicsPlugin;
 
 impl Plugin for LocalCoordinatePhysicsPlugin {
     fn build(&self, app: &mut App) {
+        super::static_barriers::install(app);
         app.init_resource::<LocalCoordinatePhysicsInterests>()
+            .add_observer(discard_coordinate_colliders)
+            .add_observer(discard_coordinate_identity_colliders)
             .add_systems(
-                Update,
-                sync_local_coordinate_colliders.in_set(LocalCoordinatePhysicsSet::Sync),
-            )
-            .add_systems(
-                Update,
-                cleanup_removed_local_coordinate_colliders
-                    .in_set(LocalCoordinatePhysicsSet::Sync),
+                FixedPostUpdate,
+                sync_local_coordinate_colliders.before(PhysicsSystems::Prepare),
             );
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
-pub(crate) enum LocalCoordinatePhysicsSet {
-    Sync,
 }
 
 /// Optional exact set of chunks for which physics should be materialized.
@@ -87,6 +91,13 @@ pub(super) struct LocalCoordinatePhysicsState {
     chunks: HashMap<IVec3, ChunkColliderState>,
     pending_chunks: VecDeque<IVec3>,
     pending_set: HashSet<IVec3>,
+    building: HashMap<IVec3, ColliderBuild>,
+    failed_sources: HashMap<IVec3, ChunkColliderSource>,
+}
+
+struct ColliderBuild {
+    source: ChunkColliderSource,
+    task: Task<Result<Option<Collider>, String>>,
 }
 
 impl LocalCoordinatePhysicsState {
@@ -94,32 +105,44 @@ impl LocalCoordinatePhysicsState {
         &self,
         coordinate: &LocalCoordinate,
         region: super::PhysicsDemandRegion,
-        colliders: &Query<(), bevy::prelude::With<Collider>>,
+        colliders: &Query<&ColliderTreeProxyKey, With<Collider>>,
+        trees: &ColliderTrees,
     ) -> bool {
         self.installation == coordinate.incarnation
             && region.positions().all(|position| {
                 let Some(chunk) = coordinate.chunks.get(&position) else {
                     return false;
                 };
-                self.sources.get(&position)
-                    == Some(&collider_source(coordinate, position, chunk))
-                    && self
-                        .chunks
-                        .get(&position)
-                        .is_none_or(|state| colliders.contains(state.entity))
+                self.sources.get(&position) == Some(&collider_source(coordinate, position, chunk))
+                    && self.has_coverage(coordinate, position, colliders, trees)
+            })
+    }
+
+    /// Previously published air or a still-queryable collider remains valid coverage
+    /// while newer collision geometry is built.
+    pub(super) fn has_coverage(
+        &self,
+        coordinate: &LocalCoordinate,
+        position: IVec3,
+        colliders: &Query<&ColliderTreeProxyKey, With<Collider>>,
+        trees: &ColliderTrees,
+    ) -> bool {
+        self.installation == coordinate.incarnation
+            && self.sources.contains_key(&position)
+            && self.chunks.get(&position).is_none_or(|state| {
+                super::static_barriers::collider_is_queryable(state.entity, colliders, trees)
             })
     }
 }
 
 struct ChunkColliderState {
     entity: Entity,
-    source: ChunkColliderSource,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ChunkColliderSource {
-    content_revision: u64,
-    neighbor_revisions: [Option<u64>; 6],
+    revision: (u64, u64),
+    neighbor_revisions: [Option<(u64, u64)>; 6],
 }
 
 /// Identifies one child collider by its chunk-local position.
@@ -191,7 +214,13 @@ fn sync_local_coordinate_colliders(
             if interests.is_changed()
                 || demands.as_ref().is_some_and(|runtime| runtime.is_changed())
             {
-                for position in physics_state.sources.keys().copied().collect::<Vec<_>>() {
+                let previously_derived = physics_state
+                    .sources
+                    .keys()
+                    .chain(physics_state.failed_sources.keys())
+                    .copied()
+                    .collect::<Vec<_>>();
+                for position in previously_derived {
                     enqueue_collider_chunk(&mut physics_state, position);
                 }
                 if let Some(id) = identity
@@ -223,8 +252,16 @@ fn sync_local_coordinate_colliders(
             if !requested.is_empty() {
                 local_budget = local_budget.saturating_sub(affected.len());
             }
-            sync_physics_state(
+            poll_collider_builds(
                 owner,
+                identity,
+                &interests,
+                &requested,
+                &local_coordinate,
+                &mut physics_state,
+                &mut commands,
+            );
+            sync_physics_state(
                 identity,
                 &interests,
                 &requested,
@@ -255,7 +292,6 @@ fn sync_local_coordinate_colliders(
                 local_budget = local_budget.saturating_sub(affected.len());
             }
             sync_physics_state(
-                owner,
                 identity,
                 &interests,
                 &requested,
@@ -270,7 +306,7 @@ fn sync_local_coordinate_colliders(
 }
 
 fn enqueue_collider_chunk(state: &mut LocalCoordinatePhysicsState, position: IVec3) {
-    if state.pending_set.insert(position) {
+    if !state.building.contains_key(&position) && state.pending_set.insert(position) {
         state.pending_chunks.push_back(position);
     }
 }
@@ -302,7 +338,6 @@ fn take_pending_collider_chunks_with_budget(
 }
 
 fn sync_physics_state(
-    owner: Entity,
     identity: Option<LocalCoordinateId>,
     interests: &LocalCoordinatePhysicsInterests,
     requested: &HashSet<IVec3>,
@@ -321,36 +356,96 @@ fn sync_physics_state(
             continue;
         };
         let source = collider_source(local_coordinate, position, chunk);
-        let existing_chunk = state.chunks.get(&position);
-        if existing_chunk.is_some_and(|chunk_state| chunk_state.source == source) {
-            state.sources.insert(position, source);
+        if state.sources.get(&position) == Some(&source)
+            || state.failed_sources.get(&position) == Some(&source)
+        {
             continue;
         }
+        if state.building.len() >= MAX_COLLIDER_CHUNKS_PER_UPDATE {
+            enqueue_collider_chunk(state, position);
+            continue;
+        }
+        let own = chunk.occupancy;
+        let neighbors = FACE_OFFSETS.map(|offset| {
+            local_coordinate
+                .chunks
+                .get(&(position + offset))
+                .map(|chunk| chunk.occupancy)
+        });
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let (vertices, indices) = chunk_collider_mesh(own, neighbors);
+            if indices.is_empty() {
+                Ok(None)
+            } else {
+                Collider::try_trimesh(vertices, indices)
+                    .map(Some)
+                    .map_err(|error| format!("{error:?}"))
+            }
+        });
+        state.failed_sources.remove(&position);
+        state
+            .building
+            .insert(position, ColliderBuild { source, task });
+    }
+}
 
-        let Some(collider) = chunk_collider(local_coordinate, position, chunk) else {
+fn poll_collider_builds(
+    owner: Entity,
+    identity: Option<LocalCoordinateId>,
+    interests: &LocalCoordinatePhysicsInterests,
+    requested: &HashSet<IVec3>,
+    coordinate: &LocalCoordinate,
+    state: &mut LocalCoordinatePhysicsState,
+    commands: &mut Commands,
+) {
+    let ready = state
+        .building
+        .iter_mut()
+        .filter_map(|(&position, build)| {
+            check_ready(&mut build.task).map(|result| (position, build.source, result))
+        })
+        .collect::<Vec<_>>();
+    for (position, source, result) in ready {
+        state.building.remove(&position);
+        if !interests.contains(identity, position) && !requested.contains(&position) {
             remove_chunk_collider(position, state, commands);
-            state.sources.insert(position, source);
+            continue;
+        }
+        let Some(chunk) = coordinate.chunks.get(&position) else {
+            remove_chunk_collider(position, state, commands);
             continue;
         };
-        state.sources.insert(position, source);
-
-        if let Some(chunk_state) = state.chunks.get_mut(&position) {
-            commands.entity(chunk_state.entity).try_insert(collider);
-            chunk_state.source = source;
+        if source != collider_source(coordinate, position, chunk) {
+            enqueue_collider_chunk(state, position);
             continue;
         }
-
-        let entity = commands
-            .spawn((
-                LocalCoordinateChunkCollider { position },
-                collider,
-                Transform::from_translation((position * CHUNK_EDGE_LENGTH).as_vec3()),
-                ChildOf(owner),
-            ))
-            .id();
-        state
-            .chunks
-            .insert(position, ChunkColliderState { entity, source });
+        let collider = match result {
+            Ok(collider) => collider,
+            Err(error) => {
+                state.failed_sources.insert(position, source);
+                log::error!("cannot build chunk collider {owner:?}/{position}: {error}");
+                continue;
+            }
+        };
+        match collider {
+            Some(collider) => {
+                if let Some(existing) = state.chunks.get(&position) {
+                    commands.entity(existing.entity).try_insert(collider);
+                } else {
+                    let entity = commands
+                        .spawn((
+                            LocalCoordinateChunkCollider { position },
+                            collider,
+                            Transform::from_translation((position * CHUNK_EDGE_LENGTH).as_vec3()),
+                            ChildOf(owner),
+                        ))
+                        .id();
+                    state.chunks.insert(position, ChunkColliderState { entity });
+                }
+            }
+            None => remove_chunk_collider(position, state, commands),
+        }
+        state.sources.insert(position, source);
     }
 }
 
@@ -359,11 +454,14 @@ fn collider_source(
     position: IVec3,
     chunk: &Chunk,
 ) -> ChunkColliderSource {
+    let revision = |chunk: &Chunk| (chunk.installation_revision, chunk.content_revision);
     ChunkColliderSource {
-        content_revision: chunk.content_revision,
+        revision: revision(chunk),
         neighbor_revisions: FACE_OFFSETS.map(|offset| {
-            let neighbor = local_coordinate.chunks.get(&(position + offset));
-            neighbor.map(|neighbor| neighbor.content_revision)
+            local_coordinate
+                .chunks
+                .get(&(position + offset))
+                .map(revision)
         }),
     }
 }
@@ -374,80 +472,76 @@ fn remove_chunk_collider(
     commands: &mut Commands,
 ) {
     state.sources.remove(&position);
+    state.failed_sources.remove(&position);
     if let Some(chunk_state) = state.chunks.remove(&position) {
         commands.entity(chunk_state.entity).try_despawn();
     }
 }
 
-fn cleanup_removed_local_coordinate_colliders(
+fn discard_coordinate_colliders(
+    event: On<Discard<LocalCoordinate>>,
+    states: Query<&LocalCoordinatePhysicsState>,
     mut commands: Commands,
-    stale_entities: Query<(Entity, &LocalCoordinatePhysicsState), Without<LocalCoordinate>>,
 ) {
-    for (owner, physics_state) in &stale_entities {
-        for chunk_state in physics_state.chunks.values() {
-            commands.entity(chunk_state.entity).try_despawn();
+    discard_colliders(event.entity, &states, &mut commands);
+}
+
+fn discard_coordinate_identity_colliders(
+    event: On<Discard<LocalCoordinateIdentity>>,
+    states: Query<&LocalCoordinatePhysicsState>,
+    mut commands: Commands,
+) {
+    discard_colliders(event.entity, &states, &mut commands);
+}
+
+fn discard_colliders(
+    owner: Entity,
+    states: &Query<&LocalCoordinatePhysicsState>,
+    commands: &mut Commands,
+) {
+    if let Ok(state) = states.get(owner) {
+        for chunk in state.chunks.values() {
+            commands.entity(chunk.entity).try_despawn();
         }
         commands
             .entity(owner)
-            .remove::<LocalCoordinatePhysicsState>();
+            .try_remove::<LocalCoordinatePhysicsState>();
     }
-}
-
-fn chunk_collider(
-    local_coordinate: &LocalCoordinate,
-    chunk_position: IVec3,
-    chunk: &Chunk,
-) -> Option<Collider> {
-    let (vertices, indices) = chunk_collider_mesh(local_coordinate, chunk_position, chunk);
-    (!indices.is_empty()).then(|| Collider::trimesh(vertices, indices))
 }
 
 // Emits four independent vertices and two triangles for each exposed voxel face.
 fn chunk_collider_mesh(
-    local_coordinate: &LocalCoordinate,
-    chunk_position: IVec3,
-    chunk: &Chunk,
+    chunk: ChunkOccupancy,
+    neighbors: [Option<ChunkOccupancy>; 6],
 ) -> (Vec<RVector>, Vec<[u32; 3]>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    let chunk_origin = chunk_position * CHUNK_EDGE_LENGTH;
-
+    let range = IVec3::splat(CHUNK_EDGE_LENGTH);
     for z in 0..CHUNK_EDGE_LENGTH {
         for y in 0..CHUNK_EDGE_LENGTH {
             for x in 0..CHUNK_EDGE_LENGTH {
-                let local_position = IVec3::new(x, y, z);
-                if !chunk.is_solid(local_position) {
+                let local = IVec3::new(x, y, z);
+                if !chunk.is_solid(local) {
                     continue;
                 }
-
                 for (face, offset) in FACE_OFFSETS.into_iter().enumerate() {
-                    let neighbor_position = chunk_origin + local_position + offset;
-                    if local_coordinate_is_solid(local_coordinate, neighbor_position) {
-                        continue;
+                    let neighbor = local + offset;
+                    let solid = if neighbor.cmpge(IVec3::ZERO).all() && neighbor.cmplt(range).all()
+                    {
+                        chunk.is_solid(neighbor)
+                    } else {
+                        neighbors[face].as_ref().is_some_and(|chunk| {
+                            chunk.is_solid(neighbor - offset * CHUNK_EDGE_LENGTH)
+                        })
+                    };
+                    if !solid {
+                        push_face(&mut vertices, &mut indices, local, face);
                     }
-                    push_face(&mut vertices, &mut indices, local_position, face);
                 }
             }
         }
     }
-
     (vertices, indices)
-}
-
-// Euclidean division keeps chunk-local coordinates nonnegative across the origin.
-fn local_coordinate_is_solid(local_coordinate: &LocalCoordinate, position: IVec3) -> bool {
-    let chunk_position = IVec3::new(
-        position.x.div_euclid(CHUNK_EDGE_LENGTH),
-        position.y.div_euclid(CHUNK_EDGE_LENGTH),
-        position.z.div_euclid(CHUNK_EDGE_LENGTH),
-    );
-    let local_position = IVec3::new(
-        position.x.rem_euclid(CHUNK_EDGE_LENGTH),
-        position.y.rem_euclid(CHUNK_EDGE_LENGTH),
-        position.z.rem_euclid(CHUNK_EDGE_LENGTH),
-    );
-    let chunk = local_coordinate.chunks.get(&chunk_position);
-    chunk.is_some_and(|candidate| candidate.is_solid(local_position))
 }
 
 fn push_face(
@@ -500,8 +594,7 @@ fn push_face(
     };
     let first = u32::try_from(vertices.len()).expect("one chunk collider fits in u32 indices");
     vertices.extend(
-        corners
-            .map(|corner| RVector::new(corner[0].into(), corner[1].into(), corner[2].into())),
+        corners.map(|corner| RVector::new(corner[0].into(), corner[1].into(), corner[2].into())),
     );
     indices.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
 }

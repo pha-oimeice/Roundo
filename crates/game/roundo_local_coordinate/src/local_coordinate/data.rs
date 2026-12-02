@@ -46,10 +46,13 @@ pub type LocalCoordinateCRUDMessageEnum = CRUDRequest<Entity, Vec<PositionedAtom
 
 /// A sparse fixed-size voxel region backed by an editable octree.
 pub struct Chunk {
-    pub octree: FixedDepthOctree<AtomicVoxel>,
+    pub(super) octree: FixedDepthOctree<AtomicVoxel>,
     pub(crate) read_only_svo: Option<Arc<BreadthFirstLosslessSvo<AtomicVoxel>>>,
     pub local_atomic_voxel_data: HashMap<AtomicVoxelId, LocalAtomicVoxelData>,
     pub solid_count: usize,
+    pub(super) occupancy: super::chunk::ChunkOccupancy,
+    /// Coordinate revision at installation; distinguishes unload/reload of one position.
+    pub(crate) installation_revision: u64,
     /// Monotonic revision of this chunk's authoritative voxel contents.
     pub(crate) content_revision: u64,
 }
@@ -62,6 +65,8 @@ impl Default for Chunk {
             read_only_svo: None,
             local_atomic_voxel_data: HashMap::new(),
             solid_count: 0,
+            occupancy: Default::default(),
+            installation_revision: 0,
             content_revision: 0,
         }
     }
@@ -72,6 +77,8 @@ impl Default for Chunk {
 pub struct LocalCoordinateChunkView<'a> {
     pub position: IVec3,
     pub revision: u64,
+    pub(crate) coordinate_installation: Option<super::CoordinateIncarnation>,
+    pub(crate) installation_revision: u64,
     pub svo: &'a Arc<BreadthFirstLosslessSvo<AtomicVoxel>>,
 }
 

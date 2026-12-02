@@ -3,6 +3,7 @@ use std::f32::consts::FRAC_PI_2;
 use avian3d::prelude::PhysicsPlugins;
 use bevy::{
     input::InputSystems,
+    math::Affine3A,
     prelude::*,
     transform::TransformSystems,
     ui::IsDefaultUiCamera,
@@ -24,9 +25,9 @@ use roundo_life::{LifeInstances, LifeRuntimePlugin};
 use roundo_local_coordinate::{
     CHUNK_EDGE_LENGTH, CoordinateIncarnation, DEFAULT_PCG_LOCAL_COORDINATE_ID,
     LocalCoordinateServerPlugin, LocalCoordinateServerSet, LocalPhysicsDemands, PcgLocalCoordinate,
-    PcgRenderView, PhysicsDemandBudget, PhysicsDemandId, PhysicsDemandRegion, PhysicsRegionReadiness,
-    SuperflatGenerator, VoxelEditBudget, WorldInteractionBudgetError, WorldInteractionPlugin,
-    WorldInteractionRuntimeBudgets,
+    PcgRenderView, PhysicsDemandBudget, PhysicsDemandId, PhysicsDemandRegion,
+    PhysicsRegionReadiness, StaticChunkBarrierSync, SuperflatGenerator, VoxelEditBudget,
+    WorldInteractionBudgetError, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
 use roundo_player::{PlayerRegistry, spawn_player};
 use roundo_rendering::DebugCamera;
@@ -78,9 +79,11 @@ const LOCAL_ROOT_NAME: &str = "root";
 struct LocalView;
 
 #[derive(Resource, Default)]
-struct LocalTerrain {
+pub(super) struct LocalTerrain {
+    pub(super) spawn_blocked: bool,
     root: Option<Entity>,
     interest: Option<TerrainInterest>,
+    motion_sweep: Option<PhysicsDemandRegion>,
     ready_for_motion: bool,
 }
 
@@ -144,9 +147,13 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (check_motion_region, project_intent)
-                    .chain()
-                    .before(CreatureMotionSet::Commit)
+                (
+                    check_motion_region.before(StaticChunkBarrierSync),
+                    (verify_motion_coverage, project_intent)
+                        .chain()
+                        .after(StaticChunkBarrierSync)
+                        .before(CreatureMotionSet::Commit),
+                )
                     .run_if(in_state(LocalScreen::Game)),
             )
             .configure_sets(
@@ -222,6 +229,17 @@ fn spawn_position() -> Vec3 {
     Vec3::new(0.5, SuperflatGenerator::default().height as f32 + 2.0, 0.5)
 }
 
+fn local_bounds(local_from_world: Affine3A, center: Vec3, half: Vec3) -> (Vec3, Vec3) {
+    let local_half = (local_from_world.matrix3.x_axis * half.x).abs()
+        + (local_from_world.matrix3.y_axis * half.y).abs()
+        + (local_from_world.matrix3.z_axis * half.z).abs();
+    let center = local_from_world.transform_point3(center);
+    (
+        center - Vec3::from(local_half),
+        center + Vec3::from(local_half),
+    )
+}
+
 fn terrain_chunk(position: Vec3) -> IVec3 {
     (position / CHUNK_EDGE_LENGTH as f32).floor().as_ivec3()
 }
@@ -276,21 +294,25 @@ fn follow_terrain(
     character: Option<Single<&Transform, With<LocalCharacter>>>,
     config: Res<ClientConfigStore>,
     terrain: Res<LocalTerrain>,
-    mut views: Query<&mut PcgRenderView>,
+    mut views: Query<(&mut PcgRenderView, &GlobalTransform)>,
 ) {
-    let position = character.map_or_else(spawn_position, |character| character.translation);
     let interest = terrain
         .interest
         .as_ref()
         .expect("an active local terrain demand");
-    views
+    let (mut view, root) = views
         .get_mut(interest.coordinate.entity())
-        .expect("an active local terrain render view")
-        .set_if_neq(terrain_view(
-            interest.coordinate,
-            position,
-            config.settings().world.chunk_view_distance,
-        ));
+        .expect("an active local terrain render view");
+    let position = character.map_or_else(spawn_position, |character| {
+        root.affine()
+            .inverse()
+            .transform_point3(character.translation)
+    });
+    view.set_if_neq(terrain_view(
+        interest.coordinate,
+        position,
+        config.settings().world.chunk_view_distance,
+    ));
 }
 
 fn activate_local_execution_body(
@@ -300,24 +322,53 @@ fn activate_local_execution_body(
     registry: Res<PlayerRegistry>,
     owned: Query<&DebugJoinBodies>,
     instances: LifeInstances,
-    terrain: Res<LocalTerrain>,
+    mut terrain: ResMut<LocalTerrain>,
     demands: LocalPhysicsDemands,
+    roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
     bindings: Res<LocalBindings>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut debug: Single<&mut Camera, With<DebugCamera>>,
 ) {
-    if *control != LocalControl::Loading {
+    if *control != LocalControl::Loading || terrain.spawn_blocked {
         return;
     }
     let interest = terrain.interest.as_ref().expect("loading local terrain");
+    let root = roots
+        .get(interest.coordinate.entity())
+        .expect("live local terrain transform");
+    let position = root.transform_point(spawn_position());
+    let prototype = TestExecutionBodyPrototype::default();
+    let (minimum, maximum) = local_bounds(
+        root.affine().inverse(),
+        prototype.aabb.center_at(position),
+        prototype.aabb.half_extents(),
+    );
+    let minimum = minimum.floor().as_ivec3();
+    let maximum = maximum.ceil().as_ivec3() - IVec3::ONE;
+    let spawn_region = demands
+        .budgets()
+        .expect("local terrain runtime")
+        .physics_demands()
+        .region(
+            terrain_chunk(minimum.as_vec3()),
+            terrain_chunk(maximum.as_vec3()),
+        )
+        .expect("spawn body fits within the local terrain budget");
     if demands
-        .readiness(interest.coordinate, interest.requested)
+        .readiness(interest.coordinate, spawn_region)
         .expect("live local terrain")
         != PhysicsRegionReadiness::Ready
     {
         return;
     }
-    let position = spawn_position();
+    if !demands
+        .voxel_box_clear(interest.demand, minimum, maximum)
+        .expect("spawn lies inside the loaded physics demand")
+    {
+        terrain.spawn_blocked = true;
+        error!("Local terrain blocks the configured spawn position {position}");
+        return;
+    }
 
     let owner = registry
         .player_entity(player.id)
@@ -326,7 +377,6 @@ fn activate_local_execution_body(
     let character = instances
         .resolve_body(bodies.execution)
         .expect("local player's live execution body");
-    let prototype = TestExecutionBodyPrototype::default();
     commands.entity(character).insert((
         Name::new("Local Character"),
         LocalCharacter,
@@ -385,6 +435,7 @@ fn set_cursor(cursor: &mut Mut<CursorOptions>, captured: bool) {
 fn check_motion_region(
     mut terrain: ResMut<LocalTerrain>,
     mut demands: LocalPhysicsDemands,
+    roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
     mut last_budget_error: Local<Option<WorldInteractionBudgetError>>,
     time: Res<Time<Fixed>>,
     character: Option<
@@ -401,12 +452,21 @@ fn check_motion_region(
         >,
     >,
 ) {
+    terrain.motion_sweep = None;
     let Some(character) = character else {
-        terrain.ready_for_motion = false;
         *last_budget_error = None;
         return;
     };
     let (pose, aabb, velocity, locomotion, environment, tolerance) = *character;
+    let interest = terrain
+        .interest
+        .as_ref()
+        .expect("active local terrain demand");
+    let local_from_world = roots
+        .get(interest.coordinate.entity())
+        .expect("live local terrain transform")
+        .affine()
+        .inverse();
     let center = aabb.center_at(pose.translation);
     let radius = aabb.half_extents()
         + Vec3::splat(
@@ -417,27 +477,27 @@ fn check_motion_region(
         .budgets()
         .expect("local terrain runtime")
         .physics_demands();
-    let sweep = match budgets.region(terrain_chunk(center - radius), terrain_chunk(center + radius))
-    {
+    let (sweep_min, sweep_max) = local_bounds(local_from_world, center, radius);
+    let sweep = match budgets.region(terrain_chunk(sweep_min), terrain_chunk(sweep_max)) {
         Ok(sweep) => sweep,
         Err(error) => {
             if *last_budget_error != Some(error) {
                 error!("Cannot load local motion sweep: {error:?}");
                 *last_budget_error = Some(error);
             }
-            terrain.ready_for_motion = false;
             return;
         }
     };
     *last_budget_error = None;
-    let (minimum, maximum) = buffered_chunk_bounds(pose.translation);
+    let (minimum, maximum) =
+        buffered_chunk_bounds(local_from_world.transform_point3(pose.translation));
     // The sweep takes priority when the demand cannot also fit the optional buffer.
-    let requested =
-        match budgets.region(minimum.min(sweep.minimum()), maximum.max(sweep.maximum())) {
-            Ok(buffered) => buffered,
-            Err(WorldInteractionBudgetError::RegionTooLarge) => sweep,
-            Err(error) => panic!("invalid buffered local motion sweep: {error:?}"),
-        };
+    let requested = match budgets.region(minimum.min(sweep.minimum()), maximum.max(sweep.maximum()))
+    {
+        Ok(buffered) => buffered,
+        Err(WorldInteractionBudgetError::RegionTooLarge) => sweep,
+        Err(error) => panic!("invalid buffered local motion sweep: {error:?}"),
+    };
     let interest = terrain
         .interest
         .as_mut()
@@ -448,10 +508,23 @@ fn check_motion_region(
             .expect("live local terrain demand");
         interest.requested = requested;
     }
-    terrain.ready_for_motion = demands
-        .readiness(interest.coordinate, sweep)
-        .expect("live local terrain")
-        == PhysicsRegionReadiness::Ready;
+    terrain.motion_sweep = Some(sweep);
+}
+
+fn verify_motion_coverage(mut terrain: ResMut<LocalTerrain>, demands: LocalPhysicsDemands) {
+    let covered = terrain.motion_sweep.is_some_and(|sweep| {
+        let interest = terrain
+            .interest
+            .as_ref()
+            .expect("active local terrain demand");
+        demands
+            .static_motion_covered(interest.demand, sweep)
+            .expect("live static terrain collision coverage")
+    });
+    if !covered && terrain.motion_sweep.is_some() && terrain.ready_for_motion {
+        error!("Local motion lost static terrain collision coverage");
+    }
+    terrain.ready_for_motion = covered;
 }
 
 fn project_intent(
@@ -513,6 +586,8 @@ fn stop_local_game(
         .expect("live local terrain demand");
     let root = terrain.root.take().expect("installed save terrain");
     commands.entity(root).despawn();
+    terrain.motion_sweep = None;
+    terrain.spawn_blocked = false;
     terrain.ready_for_motion = false;
     *control = LocalControl::Loading;
     set_cursor(&mut cursor.into_inner(), false);

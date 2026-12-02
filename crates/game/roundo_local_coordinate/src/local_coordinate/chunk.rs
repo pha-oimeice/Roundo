@@ -8,6 +8,40 @@ use roundo_infrastructure::dsa::data_structure::tree::BreadthFirstLosslessSvo;
 use std::sync::Arc;
 
 const CHUNK_OCTREE_DEPTH: usize = CHUNK_EDGE_LENGTH.ilog2() as usize;
+const OCCUPANCY_WORDS: usize = (CHUNK_EDGE_LENGTH as usize).pow(3).div_ceil(64);
+
+/// Compact, owned collision input. Taking a snapshot never walks the editable tree.
+#[derive(Clone, Copy)]
+pub(super) struct ChunkOccupancy([u64; OCCUPANCY_WORDS]);
+
+impl Default for ChunkOccupancy {
+    fn default() -> Self {
+        Self([0; OCCUPANCY_WORDS])
+    }
+}
+
+impl ChunkOccupancy {
+    pub(super) fn is_solid(&self, position: IVec3) -> bool {
+        let (word, bit) = Self::address(position);
+        self.0[word] & bit != 0
+    }
+
+    fn set(&mut self, position: IVec3, solid: bool) {
+        let (word, bit) = Self::address(position);
+        if solid {
+            self.0[word] |= bit;
+        } else {
+            self.0[word] &= !bit;
+        }
+    }
+
+    fn address(position: IVec3) -> (usize, u64) {
+        debug_assert!(is_local_position(position));
+        let index = (position.x + CHUNK_EDGE_LENGTH * (position.y + CHUNK_EDGE_LENGTH * position.z))
+            as usize;
+        (index / 64, 1 << (index % 64))
+    }
+}
 
 impl Chunk {
     /// Replaces one voxel at a chunk-local integer position.
@@ -32,6 +66,7 @@ impl Chunk {
         };
 
         if changed {
+            self.occupancy.set(local_position, is_solid(voxel));
             self.content_revision = self.content_revision.wrapping_add(1);
             self.read_only_svo = None;
         }

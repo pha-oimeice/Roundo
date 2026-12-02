@@ -185,7 +185,15 @@ struct ExtractedChunks {
 #[derive(Default)]
 struct TrackedChunks {
     view: Option<PcgRenderView>,
-    revisions: HashMap<[i64; 3], u64>,
+    revisions: HashMap<[i64; 3], ChunkRenderVersion>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ChunkRenderVersion {
+    owner: Entity,
+    installation: Option<crate::CoordinateIncarnation>,
+    load: u64,
+    content: u64,
 }
 
 enum ExtractedChunkChange {
@@ -200,7 +208,7 @@ enum ExtractedChunkChange {
 #[derive(Clone)]
 struct ExtractedChunk {
     id: ChunkId,
-    revision: u64,
+    revision: ChunkRenderVersion,
     svo: Arc<VoxelChunkSvo>,
     world_from_chunk: [f32; 16],
 }
@@ -231,7 +239,7 @@ struct WorldRenderStats {
 }
 
 struct ResidentChunk {
-    revision: u64,
+    revision: ChunkRenderVersion,
     gpu_slot: u32,
     material_seed: u32,
     coordinate: [i64; 3],
@@ -352,8 +360,8 @@ enum ResidentUpdate {
 }
 
 fn resident_update(
-    resident: Option<(u64, [f32; 16])>,
-    observed_revision: u64,
+    resident: Option<(ChunkRenderVersion, [f32; 16])>,
+    observed_revision: ChunkRenderVersion,
     observed_transform: [f32; 16],
 ) -> ResidentUpdate {
     match resident {
