@@ -28,6 +28,10 @@ functions = ["roundo.move-backward"]
 display_name = "Look"
 functions = ["roundo.look"]
 
+[input_slots.cycle-view]
+display_name = "Cycle View"
+functions = ["roundo.cycle-view"]
+
 [input_slots.game-menu]
 display_name = "Game Menu"
 functions = ["roundo.game-menu"]
@@ -43,7 +47,7 @@ actions = ["roundo.move-forward", "roundo.move-backward", "roundo.move-left", "r
 
 [[input_categories]]
 name = "View"
-actions = ["look"]
+actions = ["look", "cycle-view"]
 
 [[input_categories]]
 name = "Interface"
@@ -60,6 +64,10 @@ key = "f3"
 [[input_bindings]]
 slot = "look"
 key = "mouse_motion"
+
+[[input_bindings]]
+slot = "cycle-view"
+key = "f5"
 
 [[input_bindings]]
 slot = "roundo.move-up"

@@ -146,6 +146,7 @@ impl RenderMesh {
             Mesh::ATTRIBUTE_POSITION,
             vec![[0.0, 0.0, 0.0], [0.0, 0.0, -length]],
         );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![Vec3::Y.to_array(); 2]);
         Self(mesh)
     }
 

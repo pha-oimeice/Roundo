@@ -4,7 +4,7 @@ mod creature_visual;
 mod debug_camera;
 mod render_object;
 
-pub use creature_visual::{CreatureVisualPlugin, LocalCreatureDebugVisual};
+pub use creature_visual::{CreatureSightVisual, CreatureVisualPlugin, LocalCreatureDebugVisual};
 pub use debug_camera::{DebugCamera, DebugCameraPlugin};
 pub use render_object::{
     RenderMaterial, RenderMesh, RenderMeshError, RenderObject, RenderObjectId, RenderObjectPlugin,

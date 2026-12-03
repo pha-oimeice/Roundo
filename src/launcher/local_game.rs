@@ -1,7 +1,6 @@
-use std::f32::consts::FRAC_PI_2;
-
 use avian3d::prelude::PhysicsPlugins;
 use bevy::{
+    camera::CameraUpdateSystems,
     input::InputSystems,
     math::Affine3A,
     prelude::*,
@@ -30,7 +29,7 @@ use roundo_local_coordinate::{
     WorldInteractionBudgetError, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
 use roundo_player::{PlayerRegistry, spawn_player};
-use roundo_rendering::DebugCamera;
+use roundo_rendering::{DebugCamera, LocalCreatureDebugVisual};
 use uuid::Uuid;
 
 use super::{
@@ -42,8 +41,11 @@ use super::{
 };
 
 mod debug_bodies;
+mod view;
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
+pub(super) use view::LocalView;
+use view::{sample_orbit, sync_view};
 
 pub(super) struct LocalGamePlugin;
 
@@ -75,9 +77,6 @@ pub(super) enum LocalLogin {
 
 const LOCAL_ROOT_UUID: Uuid = Uuid::nil();
 const LOCAL_ROOT_NAME: &str = "root";
-
-#[derive(Component)]
-struct LocalView;
 
 #[derive(Resource, Default)]
 pub(super) struct LocalTerrain {
@@ -140,6 +139,7 @@ impl Plugin for LocalGamePlugin {
                     sample_actions
                         .after(EnhancedInputSystems::Apply)
                         .after(sync_capture),
+                    sample_orbit.after(sample_actions),
                 )
                     .run_if(in_state(LocalScreen::Game)),
             )
@@ -166,7 +166,12 @@ impl Plugin for LocalGamePlugin {
                 CreatureMotionSet::Commit
                     .run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
             )
-            .add_systems(PostUpdate, sync_view.before(TransformSystems::Propagate));
+            .add_systems(
+                PostUpdate,
+                sync_view
+                    .after(CameraUpdateSystems)
+                    .before(TransformSystems::Propagate),
+            );
     }
 }
 
@@ -385,18 +390,16 @@ fn activate_local_execution_body(
         Name::new("Local Character"),
         LocalCharacter,
         LocalIntent::default(),
+        LocalCreatureDebugVisual::default(),
         ContextActivity::<LocalCharacter>::INACTIVE,
         prototype.materialize_runtime(position, EnvironmentSample::default()),
     ));
     spawn_character_actions(&mut commands, character);
     commands.spawn((
-        Name::new("Local First-Person View"),
-        LocalView,
+        Name::new("Local Player View"),
+        LocalView::default(),
         Camera3d::default(),
         IsDefaultUiCamera,
-        Transform::from_translation(
-            Vec3::Y * (prototype.aabb.size().y - prototype.contact_tolerance),
-        ),
         ChildOf(character),
     ));
     debug.is_active = false;
@@ -542,6 +545,7 @@ fn verify_motion_coverage(mut terrain: ResMut<LocalTerrain>, demands: LocalPhysi
 fn project_intent(
     terrain: Res<LocalTerrain>,
     config: Res<ClientConfigStore>,
+    view: Option<Single<&LocalView>>,
     character: Option<
         Single<
             (
@@ -559,26 +563,13 @@ fn project_intent(
     if !terrain.ready_for_motion {
         return;
     }
-    *movement = MovementAction::new(intent.take_movement().to_array())
-        .expect("validated local movement axis");
+    let axis = intent.take_movement();
+    *movement = MovementAction::new(axis.to_array()).expect("validated local movement axis");
     let delta =
         -std::mem::take(&mut intent.pending_look) * config.settings().controls.mouse_sensitivity;
-    let (_, current_pitch, _) = gaze.0.to_euler(EulerRot::YXZ);
-    let limit = FRAC_PI_2 - 0.01;
-    let pitch_delta = (current_pitch + delta.y).clamp(-limit, limit) - current_pitch;
-    *look = GazeAction::new(delta.x, pitch_delta).expect("finite local mouse motion");
-}
-
-fn sync_view(
-    gaze: Query<&GazeOrientation, With<LocalCharacter>>,
-    mut views: Query<(&ChildOf, &mut Transform), With<LocalView>>,
-) {
-    for (parent, mut view) in &mut views {
-        view.rotation = gaze
-            .get(parent.parent())
-            .expect("local view parent has gaze")
-            .0;
-    }
+    *look = view
+        .expect("active local character has a camera")
+        .project_gaze(gaze.0, delta, axis);
 }
 
 fn stop_local_game(

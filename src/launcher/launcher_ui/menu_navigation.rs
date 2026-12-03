@@ -11,9 +11,10 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_enhanced_input::prelude::*;
+use roundo_creature::GazeOrientation;
 
 use super::super::{
-    local_game::{LocalControl, LocalScreen, sync_capture},
+    local_game::{LocalControl, LocalScreen, LocalView, sync_capture},
     local_input::{Function, ShortcutGate, spawn_binding, sync_configured_bindings},
 };
 use super::{
@@ -77,6 +78,7 @@ pub(super) enum Shortcut {
     SecondaryBack,
     GameMenu,
     DebugOverlay,
+    CycleView,
 }
 
 impl Shortcut {
@@ -84,6 +86,7 @@ impl Shortcut {
         match self {
             Self::GameMenu => Some(Function::GameMenu),
             Self::DebugOverlay => Some(Function::DebugOverlay),
+            Self::CycleView => Some(Function::CycleView),
             Self::PauseOrBack | Self::SecondaryBack => None,
         }
     }
@@ -97,6 +100,7 @@ fn spawn_shortcuts(mut commands: Commands) {
         (Shortcut::SecondaryBack, Some(MouseButton::Right.into())),
         (Shortcut::GameMenu, None),
         (Shortcut::DebugOverlay, None),
+        (Shortcut::CycleView, None),
     ] {
         let mut action = commands.spawn((
             shortcut,
@@ -139,6 +143,7 @@ fn sync_shortcut_gates(
         let shortcut = shortcuts.get(action.0).expect("shortcut binding owner");
         let blocked = !window.focused
             || (shortcut.configurable_function().is_some() && !game_shortcuts)
+            || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
             || (*binding == MouseButton::Left.into() && primary_on_ui);
         // Keep evaluating Press on blocked bindings so a held click cannot fire
         // later just because its pointer moved off the widget.
@@ -180,6 +185,8 @@ fn route_shortcuts(
     mut control: ResMut<LocalControl>,
     mut back: ResMut<MenuBack>,
     overlay: Option<Single<&mut DebugOverlay>>,
+    view: Option<Single<(&ChildOf, &mut LocalView)>>,
+    gaze: Query<&GazeOrientation>,
     controls: Res<ControlsState>,
     window: Single<&Window, With<PrimaryWindow>>,
     shortcuts: Query<(&Shortcut, &TriggerState)>,
@@ -192,6 +199,7 @@ fn route_shortcuts(
     let mut secondary = false;
     let mut game_menu = false;
     let mut debug_overlay = false;
+    let mut cycle_view = false;
     for (shortcut, state) in &shortcuts {
         if *state != TriggerState::Fired {
             continue;
@@ -201,6 +209,7 @@ fn route_shortcuts(
             Shortcut::SecondaryBack => secondary = true,
             Shortcut::GameMenu => game_menu = true,
             Shortcut::DebugOverlay => debug_overlay = true,
+            Shortcut::CycleView => cycle_view = true,
         }
     }
     if *screen.get() == LocalScreen::Launcher {
@@ -219,6 +228,13 @@ fn route_shortcuts(
             *control = LocalControl::PauseMenu;
         } else if game_menu {
             *control = LocalControl::GameMenu;
+        } else if cycle_view {
+            let (parent, mut view) = view.expect("playing local game has a camera").into_inner();
+            view.cycle(
+                gaze.get(parent.parent())
+                    .expect("local character has gaze")
+                    .0,
+            );
         }
     } else {
         back.0 = escape || game_menu || secondary;

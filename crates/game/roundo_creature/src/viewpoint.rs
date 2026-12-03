@@ -1,4 +1,4 @@
-//! Camera-independent eye geometry from one coherent committed motion value.
+//! Camera-independent eye geometry for Creature gaze.
 use crate::{AabbDimensions, CreatureMotionError, CreatureMotionExperienceState};
 use bevy::prelude::{Dir3, Quat, Ray3d, Vec3};
 
@@ -42,12 +42,23 @@ impl CreatureViewpoint {
         self.aabb
     }
 
-    /// Uses the world-aligned AABB for the origin and gaze orientation for the ray.
     /// The caller must separately require an actual current-tick motion commit;
     /// an Experience-shaped value alone cannot certify that a solve happened.
     pub fn ray(self, motion: CreatureMotionExperienceState) -> Result<Ray3d, CreatureMotionError> {
-        let origin = self.aabb.center_at(Vec3::from_array(*motion.translation())) + self.eye_offset;
-        let direction = Quat::from_array(*motion.gaze_orientation()) * Vec3::NEG_Z;
+        self.ray_from_pose(
+            Vec3::from_array(*motion.translation()),
+            Quat::from_array(*motion.gaze_orientation()),
+        )
+    }
+
+    /// Builds the eye ray from a bottom-center translation and an independent gaze rotation.
+    pub fn ray_from_pose(
+        self,
+        translation: Vec3,
+        gaze: Quat,
+    ) -> Result<Ray3d, CreatureMotionError> {
+        let origin = self.aabb.center_at(translation) + self.eye_offset;
+        let direction = gaze * Vec3::NEG_Z;
         if !origin.is_finite() {
             return Err(CreatureMotionError::InvalidValue);
         }

@@ -21,10 +21,11 @@ pub(super) enum Function {
     DetachedDown,
     GameMenu,
     DebugOverlay,
+    CycleView,
 }
 
 impl Function {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Left,
         Self::Right,
         Self::Forward,
@@ -34,6 +35,7 @@ impl Function {
         Self::DetachedDown,
         Self::GameMenu,
         Self::DebugOverlay,
+        Self::CycleView,
     ];
 
     fn name(self) -> &'static str {
@@ -47,6 +49,7 @@ impl Function {
             Self::DetachedDown => MOVE_DOWN_FUNCTION,
             Self::GameMenu => "roundo.game-menu",
             Self::DebugOverlay => "roundo.debug-overlay",
+            Self::CycleView => "roundo.cycle-view",
         }
     }
 }
@@ -91,7 +94,10 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             | Function::Jump => {
                 commands.spawn((function, Action::<DigitalInput>::new(), context));
             }
-            Function::DetachedDown | Function::GameMenu | Function::DebugOverlay => {}
+            Function::DetachedDown
+            | Function::GameMenu
+            | Function::DebugOverlay
+            | Function::CycleView => {}
         }
     }
 }
@@ -128,7 +134,10 @@ pub(super) fn sync_configured_bindings(
                 commands.entity(entity).despawn();
             }
         }
-        let press_only = matches!(*function, Function::GameMenu | Function::DebugOverlay);
+        let press_only = matches!(
+            *function,
+            Function::GameMenu | Function::DebugOverlay | Function::CycleView
+        );
         for binding in desired {
             spawn_binding(&mut commands, action, binding, press_only);
         }
@@ -224,7 +233,8 @@ pub(super) fn sample_actions(
                 Function::Look
                 | Function::DetachedDown
                 | Function::GameMenu
-                | Function::DebugOverlay => unreachable!("not a character digital action"),
+                | Function::DebugOverlay
+                | Function::CycleView => unreachable!("not a character digital action"),
             }
         }
         // Ignore mouse movement sampled while transitioning from menu to capture.

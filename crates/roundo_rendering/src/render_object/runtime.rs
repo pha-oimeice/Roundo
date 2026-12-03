@@ -1,8 +1,9 @@
 //! Materializes logical render objects as Bevy entities and assets.
 
 use super::*;
+use bevy::camera::visibility::VisibilitySystems;
 
-// Synchronization runs after transforms and before rendering extraction.
+// Publish transforms and visibility before Bevy resolves render visibility.
 impl Plugin for RenderObjectPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Assets<Mesh>>()
@@ -13,7 +14,9 @@ impl Plugin for RenderObjectPlugin {
                 PostUpdate,
                 sync_render_objects
                     .in_set(RenderObjectSync)
-                    .after(TransformSystems::Propagate),
+                    .after(TransformSystems::Propagate)
+                    .before(VisibilitySystems::CalculateBounds)
+                    .before(VisibilitySystems::VisibilityPropagate),
             );
     }
 }

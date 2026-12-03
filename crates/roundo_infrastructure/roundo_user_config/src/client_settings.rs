@@ -108,6 +108,21 @@ pub struct ClientCameraSettingsConfig {
     /// Movement speed of the detached client camera only.
     pub move_speed: f32,
     pub voxel_raycast_distance: f32,
+    /// Third-person follow dead-zone radius, in world units.
+    #[serde(deserialize_with = "deserialize_follow_dead_zone_radius")]
+    pub follow_dead_zone_radius: f32,
+}
+
+fn deserialize_follow_dead_zone_radius<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f32, D::Error> {
+    let radius = f32::deserialize(deserializer)?;
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err(serde::de::Error::custom(
+            "follow_dead_zone_radius must be finite and positive",
+        ));
+    }
+    Ok(radius)
 }
 
 /// A local shortcut resource. Function references form an unordered many-to-many
