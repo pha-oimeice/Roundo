@@ -18,21 +18,20 @@ use bevy::{
     ui::{FixedNode, InteractionDisabled, OverrideClip},
     ui_widgets::{Activate, SelectedTab, Tab, TabActivation, TabList, ValueChange},
 };
-use bevy_enhanced_input::prelude::Binding;
+use bevy_enhanced_input::prelude::{Binding, TriggerState};
 use roundo_infrastructure::user_config::{
     ClientInputKey as Key, ClientOptionCategory, ClientSettingsConfig,
 };
 use roundo_marionette::LOOK_FUNCTION;
 
-use super::super::{
-    config_store::ClientConfigStore,
-    local_input::{LocalBindings, physical_binding},
-};
+use super::super::{config_store::ClientConfigStore, local_input::physical_binding};
 use super::{
     BACKGROUND, DIVIDER, LauncherFont, category,
     highlight::{Highlight, set_button_enabled},
     launcher_label_with_font, launcher_scroll_area_scene, list_button, list_button_with_hit_insets,
-    list_label, panel_heading_scene,
+    list_label,
+    menu_navigation::Shortcut,
+    panel_heading_scene,
     search::{SearchQuery, search_field_scene},
     show_node,
 };
@@ -472,18 +471,18 @@ fn cancel_capture(_: On<Activate>, mut state: ResMut<ControlsState>) {
 
 fn capture_binding(
     mut state: ResMut<ControlsState>,
-    mut keyboard: ResMut<ButtonInput<KeyCode>>,
-    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
+    shortcuts: Query<(&Shortcut, &TriggerState)>,
     mut config: ResMut<ClientConfigStore>,
-    mut runtime: ResMut<LocalBindings>,
 ) {
     let Some(capture) = state.capture.as_ref() else {
         return;
     };
-    // Back shortcuts belong to the capture overlay, even while it is arming.
-    mouse.clear_just_pressed(MouseButton::Right);
-    let escape = keyboard.clear_just_pressed(KeyCode::Escape);
+    let escape = shortcuts.iter().any(|(shortcut, state)| {
+        matches!(shortcut, Shortcut::PauseOrBack) && *state == TriggerState::Fired
+    });
     if !capture.ready {
         state.capture.as_mut().expect("capture started").ready = true;
         return;
@@ -511,10 +510,8 @@ fn capture_binding(
         Some(key)
     };
     let capture = state.capture.take().expect("active capture");
-    match config.edit_binding(&capture.action, capture.previous, replacement) {
-        Ok(Some(bindings)) => *runtime = bindings,
-        Ok(None) => {}
-        Err(error) => state.error = error,
+    if let Err(error) = config.edit_binding(&capture.action, capture.previous, replacement) {
+        state.error = error;
     }
 }
 

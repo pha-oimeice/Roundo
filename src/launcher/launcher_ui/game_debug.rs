@@ -7,25 +7,30 @@ use bevy::{
 use super::super::{local_game::LocalScreen, local_input::LocalCharacter};
 use super::{LauncherFont, launcher_label_with_font, show_node};
 
-pub(super) struct GameHudPlugin;
+pub(super) struct GameDebugPlugin;
 
-impl Plugin for GameHudPlugin {
+impl Plugin for GameDebugPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
-            .add_systems(OnEnter(LocalScreen::Game), spawn_hud)
-            .add_systems(Update, update_hud.run_if(in_state(LocalScreen::Game)));
+            .add_systems(OnEnter(LocalScreen::Game), spawn_debug_overlay)
+            .add_systems(
+                Update,
+                update_debug_overlay.run_if(in_state(LocalScreen::Game)),
+            );
     }
 }
 
 #[derive(Clone, Component, Default)]
-struct GameHud;
+pub(super) struct DebugOverlay {
+    pub(super) enabled: bool,
+}
 
-fn spawn_hud(mut commands: Commands, font: Res<LauncherFont>) {
+fn spawn_debug_overlay(mut commands: Commands, font: Res<LauncherFont>) {
     let font = font.0.clone();
     commands
         .spawn_scene(bsn! {
             @launcher_label_with_font(font, "", 14.0)
-            GameHud
+            DebugOverlay
             Node { display: Display::None, position_type: PositionType::Absolute, top: px(8), left: px(8) }
             Visibility::Hidden
             Pickable::IGNORE
@@ -34,12 +39,13 @@ fn spawn_hud(mut commands: Commands, font: Res<LauncherFont>) {
         .insert(DespawnOnExit(LocalScreen::Game));
 }
 
-fn update_hud(
+fn update_debug_overlay(
     diagnostics: Res<DiagnosticsStore>,
     character: Option<Single<&Transform, With<LocalCharacter>>>,
-    hud: Single<(&mut Node, &mut Visibility, &mut Text), With<GameHud>>,
+    overlay: Single<(&DebugOverlay, &mut Node, &mut Visibility, &mut Text)>,
 ) {
-    let (mut node, mut visibility, mut text) = hud.into_inner();
+    let (overlay, mut node, mut visibility, mut text) = overlay.into_inner();
+    let character = character.filter(|_| overlay.enabled);
     show_node(&mut node, &mut visibility, character.is_some());
     let Some(character) = character else { return };
     let Vec3 { x, y, z } = character.translation;

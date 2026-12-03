@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use bevy::prelude::*;
 use bevy_enhanced_input::prelude::*;
@@ -8,7 +8,9 @@ use roundo_marionette::{
     MOVE_LEFT_FUNCTION, MOVE_RIGHT_FUNCTION, MOVE_UP_FUNCTION,
 };
 
-#[derive(Component, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+use super::{config_store::ClientConfigStore, local_game::LocalControl};
+
+#[derive(Component, Clone, Copy)]
 pub(super) enum Function {
     Left,
     Right,
@@ -18,133 +20,150 @@ pub(super) enum Function {
     Look,
     DetachedDown,
     GameMenu,
+    DebugOverlay,
 }
 
 impl Function {
-    fn resolve(name: &str) -> Result<Self, String> {
-        match name {
-            MOVE_LEFT_FUNCTION => Ok(Self::Left),
-            MOVE_RIGHT_FUNCTION => Ok(Self::Right),
-            MOVE_FORWARD_FUNCTION => Ok(Self::Forward),
-            MOVE_BACKWARD_FUNCTION => Ok(Self::Backward),
-            MOVE_UP_FUNCTION => Ok(Self::Jump),
-            LOOK_FUNCTION => Ok(Self::Look),
-            MOVE_DOWN_FUNCTION => Ok(Self::DetachedDown),
-            "roundo.game-menu" => Ok(Self::GameMenu),
-            _ => Err(format!("Unknown local input function `{name}`")),
-        }
-    }
+    const ALL: [Self; 9] = [
+        Self::Left,
+        Self::Right,
+        Self::Forward,
+        Self::Backward,
+        Self::Jump,
+        Self::Look,
+        Self::DetachedDown,
+        Self::GameMenu,
+        Self::DebugOverlay,
+    ];
 
-    fn label(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Left => "Move Left",
-            Self::Right => "Move Right",
-            Self::Forward => "Move Forward",
-            Self::Backward => "Move Backward",
-            Self::Jump => "Jump",
-            Self::Look => "Look",
-            Self::DetachedDown => "Descend (detached camera only)",
-            Self::GameMenu => "Game Menu",
+            Self::Left => MOVE_LEFT_FUNCTION,
+            Self::Right => MOVE_RIGHT_FUNCTION,
+            Self::Forward => MOVE_FORWARD_FUNCTION,
+            Self::Backward => MOVE_BACKWARD_FUNCTION,
+            Self::Jump => MOVE_UP_FUNCTION,
+            Self::Look => LOOK_FUNCTION,
+            Self::DetachedDown => MOVE_DOWN_FUNCTION,
+            Self::GameMenu => "roundo.game-menu",
+            Self::DebugOverlay => "roundo.debug-overlay",
         }
     }
 }
 
-#[derive(Resource)]
-pub(super) struct LocalBindings {
-    actions: BTreeMap<Function, Vec<Binding>>,
-    pub(super) game_menu: Vec<Binding>,
-}
-
-impl LocalBindings {
-    pub(super) fn resolve(settings: &ClientSettingsConfig) -> Result<Self, String> {
-        let mut slots = BTreeMap::new();
-        for (id, slot) in &settings.input_slots {
-            let functions = slot
-                .functions
-                .iter()
-                .map(|function| Function::resolve(function))
-                .collect::<Result<_, _>>()?;
-            slots.insert(id, (functions, Vec::new()));
-        }
-
-        for edge in &settings.input_bindings {
-            let (functions, bindings): &mut (BTreeSet<_>, Vec<_>) = slots
-                .get_mut(&edge.slot)
-                .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
-            let binding = physical_binding(edge.key);
-            for &function in functions.iter() {
-                if (function == Function::Look) != (edge.key == ClientInputKey::MouseMotion) {
-                    return Err(format!(
-                        "Input `{binding}` in slot `{}` is not valid for function `{}`",
-                        edge.slot,
-                        function.label(),
-                    ));
-                }
+pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Result<(), String> {
+    for slot in settings.input_slots.values() {
+        for name in &slot.functions {
+            if !Function::ALL.iter().any(|function| function.name() == name) {
+                return Err(format!("Unknown local input function `{name}`"));
             }
-            if bindings.contains(&binding) {
+        }
+    }
+    for edge in &settings.input_bindings {
+        let slot = settings
+            .input_slots
+            .get(&edge.slot)
+            .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
+        for name in &slot.functions {
+            if (name == LOOK_FUNCTION) != (edge.key == ClientInputKey::MouseMotion) {
                 return Err(format!(
-                    "Duplicate input `{binding}` in slot `{}`",
-                    edge.slot
+                    "Input `{}` in slot `{}` is not valid for function `{name}`",
+                    physical_binding(edge.key),
+                    edge.slot,
                 ));
             }
-            bindings.push(binding);
         }
-
-        let mut actions: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for (functions, inputs) in slots.into_values() {
-            for function in functions {
-                if function == Function::DetachedDown {
-                    continue;
-                }
-                let bindings = actions.entry(function).or_default();
-                for &binding in &inputs {
-                    if !bindings.contains(&binding) {
-                        bindings.push(binding);
-                    }
-                }
-            }
-        }
-        // The menu shortcut remains active while the character context is disabled.
-        let game_menu = actions.remove(&Function::GameMenu).unwrap_or_default();
-        Ok(Self { actions, game_menu })
     }
+    Ok(())
+}
 
-    pub(super) fn attach(&self, commands: &mut Commands, character: Entity) {
-        for (&function, bindings) in &self.actions {
-            let action = match function {
-                Function::Look => commands
-                    .spawn((
-                        Action::<LookInput>::new(),
-                        ActionOf::<LocalCharacter>::new(character),
-                    ))
-                    .id(),
-                _ => commands
-                    .spawn((
-                        function,
-                        Action::<DigitalInput>::new(),
-                        ActionOf::<LocalCharacter>::new(character),
-                    ))
-                    .id(),
-            };
-            for &binding in bindings {
-                commands.spawn((binding, BindingOf(action)));
+pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity) {
+    for function in Function::ALL {
+        let context = ActionOf::<LocalCharacter>::new(character);
+        match function {
+            Function::Look => {
+                commands.spawn((function, Action::<LookInput>::new(), context));
             }
+            Function::Left
+            | Function::Right
+            | Function::Forward
+            | Function::Backward
+            | Function::Jump => {
+                commands.spawn((function, Action::<DigitalInput>::new(), context));
+            }
+            Function::DetachedDown | Function::GameMenu | Function::DebugOverlay => {}
         }
     }
 }
 
-pub(super) fn refresh_character_bindings(
-    bindings: Res<LocalBindings>,
-    character: Option<Single<Entity, With<LocalCharacter>>>,
+/// Reconcile editable slots directly with Enhanced Input's binding entities.
+pub(super) fn sync_configured_bindings(
+    config: Res<ClientConfigStore>,
+    actions: Query<(Entity, Ref<Function>, Option<&Bindings>)>,
+    bindings: Query<&Binding>,
     mut commands: Commands,
 ) {
-    if bindings.is_changed()
-        && let Some(character) = character
-    {
-        commands
-            .entity(*character)
-            .despawn_related::<Actions<LocalCharacter>>();
-        bindings.attach(&mut commands, *character);
+    let settings = config.settings();
+    for (action, function, current) in &actions {
+        if !config.is_changed() && !function.is_added() {
+            continue;
+        }
+        // Multiple slots can reach the same action and key. Materialize that edge only once.
+        let keys: BTreeSet<_> = settings
+            .input_bindings
+            .iter()
+            .filter(|edge| {
+                settings.input_slots[&edge.slot]
+                    .functions
+                    .contains(function.name())
+            })
+            .map(|edge| edge.key)
+            .collect();
+        let mut desired: Vec<_> = keys.into_iter().map(physical_binding).collect();
+        for entity in current.into_iter().flatten() {
+            let binding = bindings.get(entity).expect("binding entity has an input");
+            if let Some(index) = desired.iter().position(|candidate| candidate == binding) {
+                desired.swap_remove(index);
+            } else {
+                commands.entity(entity).despawn();
+            }
+        }
+        let press_only = matches!(*function, Function::GameMenu | Function::DebugOverlay);
+        for binding in desired {
+            spawn_binding(&mut commands, action, binding, press_only);
+        }
+    }
+}
+
+pub(super) fn spawn_binding(
+    commands: &mut Commands,
+    action: Entity,
+    binding: Binding,
+    press_only: bool,
+) {
+    let mut entity = commands.spawn((binding, BindingOf(action)));
+    if press_only {
+        // Alternative keys must have independent press edges.
+        entity.insert((Press::default(), ShortcutGate::default()));
+    }
+}
+
+#[derive(Component, Debug, Default)]
+pub(super) struct ShortcutGate {
+    pub(super) blocked: bool,
+}
+
+impl InputCondition for ShortcutGate {
+    fn evaluate(&mut self, _: &ActionsQuery, _: &ContextTime, _: ActionValue) -> TriggerState {
+        if self.blocked {
+            TriggerState::None
+        } else {
+            TriggerState::Fired
+        }
+    }
+
+    fn kind(&self) -> ConditionKind {
+        ConditionKind::Blocker
     }
 }
 
@@ -177,19 +196,17 @@ impl LocalIntent {
 }
 
 pub(super) fn sample_actions(
+    control: Res<LocalControl>,
     character: Option<
-        Single<(
-            &ContextActivity<LocalCharacter>,
-            Option<&Actions<LocalCharacter>>,
-            &mut LocalIntent,
-        )>,
+        Single<(Option<&Actions<LocalCharacter>>, &mut LocalIntent), With<LocalCharacter>>,
     >,
     digital: Query<(&Function, &Action<DigitalInput>)>,
     look: Query<&Action<LookInput>>,
 ) {
     let Some(character) = character else { return };
-    let (active, actions, mut intent) = character.into_inner();
-    if !**active {
+    let (actions, mut intent) = character.into_inner();
+    // A shortcut can enter a menu after evaluation but before gameplay samples the actions.
+    if *control != LocalControl::Playing {
         *intent = LocalIntent::default();
         return;
     }
@@ -204,9 +221,10 @@ pub(super) fn sample_actions(
                 Function::Forward => movement.z += strength,
                 Function::Backward => movement.z -= strength,
                 Function::Jump => jump = **action,
-                Function::Look | Function::DetachedDown | Function::GameMenu => {
-                    unreachable!("not a character digital action")
-                }
+                Function::Look
+                | Function::DetachedDown
+                | Function::GameMenu
+                | Function::DebugOverlay => unreachable!("not a character digital action"),
             }
         }
         // Ignore mouse movement sampled while transitioning from menu to capture.

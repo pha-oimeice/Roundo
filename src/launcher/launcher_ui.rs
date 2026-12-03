@@ -46,13 +46,14 @@ mod cursor_motion;
 mod cursor_trail;
 mod directory;
 mod form;
-mod game_hud;
+mod game_debug;
 mod game_menu;
 mod general;
 mod graphics;
 mod highlight;
 mod local_saves;
 mod markdown;
+mod menu_icons;
 mod menu_navigation;
 mod menu_rail;
 mod pause_menu;
@@ -75,7 +76,7 @@ impl Plugin for LauncherUiPlugin {
             controls::ControlsPlugin,
             cursor_motion::CursorMotionPlugin,
             cursor_trail::CursorTrailPlugin,
-            game_hud::GameHudPlugin,
+            game_debug::GameDebugPlugin,
             game_menu::GameMenuPlugin,
             general::GeneralPlugin,
             graphics::GraphicsPlugin,
@@ -138,9 +139,6 @@ const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
 const SIDEBAR: Color = Color::srgb_u8(24, 32, 43);
 const DIVIDER: Color = Color::srgb_u8(58, 72, 89);
 const OPTION_TITLE: &str = "Option";
-const RESUME_EMOJI: &str = "▶️";
-const OPTION_EMOJI: &str = "⚙️";
-const QUIT_EMOJI: &str = "🚪";
 
 const FONT_DATA_PATH: &str = "fonts/NotoSansSC.ttf";
 const ROUNDO_TITLE_FONT_SIZE_PX: f32 = 60.0;
@@ -610,19 +608,19 @@ fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font
         }
         Pickable::IGNORE
         Children [
-            @launcher_navigation_button_scene(emoji_font.clone(), "Start", RESUME_EMOJI)
+            @launcher_navigation_button_scene(emoji_font.clone(), "Start", menu_icons::PLAY)
             start_button
             on(show_launcher_panel)
             --
-            @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, OPTION_EMOJI)
+            @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, menu_icons::OPTION)
             LauncherOptionButton
             on(open_option_window)
             --
-            @launcher_navigation_button_scene(emoji_font.clone(), "Profile", "🔐")
+            @launcher_navigation_button_scene(emoji_font.clone(), "Profile", menu_icons::PROFILE)
             profile_button
             on(show_launcher_panel)
             --
-            @launcher_navigation_button_scene(emoji_font, "Quit", QUIT_EMOJI)
+            @launcher_navigation_button_scene(emoji_font, "Quit", menu_icons::QUIT)
             on(open_quit_confirmation)
         ]
     };
@@ -794,14 +792,12 @@ fn dismiss_quit_dialog_and_restore_button_focus(
     mut event: On<RequestClose>,
     mut commands: Commands,
     mut focus: ResMut<InputFocus>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut back: ResMut<menu_navigation::MenuBack>,
     dialog: Single<(Entity, &QuitDialog)>,
 ) {
     event.propagate(false);
-    // Feathers can dismiss the dialog in PreUpdate; do not also back out of its panel.
-    keys.clear_just_pressed(KeyCode::Escape);
-    mouse.clear_just_pressed(MouseButton::Right);
+    // A dialog close must not also back out of the underlying panel.
+    back.0 = false;
     let (dialog, opener) = *dialog;
     commands.entity(dialog).try_despawn();
     focus.set(opener.0, FocusCause::Auto);

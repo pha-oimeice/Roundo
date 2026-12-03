@@ -6,11 +6,10 @@ use bevy::{
 
 use super::super::local_game::{LocalControl, LocalScreen};
 use super::{
-    LauncherFont, MenuEmojiFont, OPTION_EMOJI, OPTION_TITLE, OptionWindow, QUIT_EMOJI,
-    RESUME_EMOJI, close_option_window,
+    LauncherFont, MenuEmojiFont, OPTION_TITLE, OptionWindow, close_option_window,
     cursor_motion::CursorMotion,
     local_saves::return_to_launcher,
-    menu_emoji_scene,
+    menu_emoji_scene, menu_icons,
     menu_navigation::MenuBack,
     menu_rail::{self, RailSide},
     open_option_window, show_node,
@@ -54,18 +53,18 @@ fn spawn_pause_menu(
             Children [
                 @menu_rail::rail_scene(side)
                 Children [
-                    @menu_rail::button_scene(side, font.clone(), "Resume", menu_emoji_scene(emoji_font.clone(), RESUME_EMOJI, 27.0))
+                    @menu_rail::button_scene(side, font.clone(), "Resume", menu_emoji_scene(emoji_font.clone(), menu_icons::PLAY, 27.0))
                     ResumeButton
                     on(resume_game)
                     --
-                    @menu_rail::button_scene(side, font.clone(), OPTION_TITLE, menu_emoji_scene(emoji_font.clone(), OPTION_EMOJI, 27.0))
+                    @menu_rail::button_scene(side, font.clone(), OPTION_TITLE, menu_emoji_scene(emoji_font.clone(), menu_icons::OPTION, 27.0))
                     OptionButton
                     on(open_option_window)
                     --
                     Node { flex_grow: 1.0 }
                     Pickable::IGNORE
                     --
-                    @menu_rail::button_scene(side, font, "Quit", menu_emoji_scene(emoji_font, QUIT_EMOJI, 27.0))
+                    @menu_rail::button_scene(side, font, "Quit", menu_emoji_scene(emoji_font, menu_icons::QUIT, 27.0))
                     on(return_to_launcher)
                 ]
             ]

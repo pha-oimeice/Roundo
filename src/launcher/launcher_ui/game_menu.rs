@@ -10,8 +10,8 @@ use roundo_player::{Player, PlayerRegistry};
 use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen};
 use super::{
     BACKGROUND, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
-    cursor_motion::CursorMotion, launcher_label_with_font, launcher_scroll_area_scene,
-    menu_emoji_scene,
+    cursor_motion::CursorMotion,
+    launcher_label_with_font, launcher_scroll_area_scene, menu_emoji_scene, menu_icons,
     menu_navigation::MenuBack,
     menu_rail::{self, RailSide},
     show_node,
@@ -92,31 +92,31 @@ fn spawn_game_menu(
                 @menu_rail::rail_scene(side)
                 ZIndex(1)
                 Children [
-                    @menu_rail::button_scene(side, font.clone(), "Avatar", menu_emoji_scene(emoji_font.clone(), "🎩", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), "Avatar", menu_emoji_scene(emoji_font.clone(), menu_icons::AVATAR, 27.0))
                     AvatarButton
                     PageButton(#AvatarPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), life::TITLE, menu_emoji_scene(emoji_font.clone(), "🌱", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), life::TITLE, menu_emoji_scene(emoji_font.clone(), menu_icons::LIFE, 27.0))
                     PageButton(#LifePage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), BodyKind::Intent.title(), menu_emoji_scene(emoji_font.clone(), "🧠", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Intent.title(), menu_emoji_scene(emoji_font.clone(), menu_icons::INTENT, 27.0))
                     PageButton(#IntentBodyPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), BodyKind::Execution.title(), menu_emoji_scene(emoji_font.clone(), "❤", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Execution.title(), menu_emoji_scene(emoji_font.clone(), menu_icons::EXECUTION, 27.0))
                     PageButton(#ExecutionBodyPage)
                     on(open_page)
                     --
-                    @menu_rail::button_scene(side, font.clone(), BodyKind::Record.title(), menu_emoji_scene(emoji_font.clone(), "📕", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), BodyKind::Record.title(), menu_emoji_scene(emoji_font.clone(), menu_icons::RECORD, 27.0))
                     PageButton(#RecordBodyPage)
                     on(open_page)
                     --
                     Node { flex_grow: 1.0 }
                     Pickable::IGNORE
                     --
-                    @menu_rail::button_scene(side, font.clone(), manual::TITLE, menu_emoji_scene(emoji_font, "📖", 27.0))
+                    @menu_rail::button_scene(side, font.clone(), manual::TITLE, menu_emoji_scene(emoji_font, menu_icons::MANUAL, 27.0))
                     PageButton(#ManualPage)
                     on(open_page)
                 ]

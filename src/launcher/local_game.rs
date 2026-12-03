@@ -36,7 +36,8 @@ use uuid::Uuid;
 use super::{
     config_store::ClientConfigStore,
     local_input::{
-        LocalBindings, LocalCharacter, LocalIntent, refresh_character_bindings, sample_actions,
+        LocalCharacter, LocalIntent, sample_actions, spawn_character_actions,
+        sync_configured_bindings,
     },
 };
 
@@ -99,9 +100,6 @@ const REGION_CAPACITY: usize = (2 * CHUNK_MARGIN + 1).pow(3) as usize;
 
 impl Plugin for LocalGamePlugin {
     fn build(&self, app: &mut App) {
-        let bindings =
-            LocalBindings::resolve(app.world().resource::<ClientConfigStore>().settings())
-                .unwrap_or_else(|error| panic!("Invalid client/input.toml: {error}"));
         let physics =
             PhysicsDemandBudget::new(1, REGION_CAPACITY, REGION_CAPACITY, REGION_CAPACITY)
                 .expect("one local terrain region");
@@ -110,7 +108,6 @@ impl Plugin for LocalGamePlugin {
         app.init_state::<LocalScreen>()
             .init_resource::<LocalControl>()
             .init_resource::<LocalTerrain>()
-            .insert_resource(bindings)
             .add_plugins((
                 PhysicsPlugins::default(),
                 LifeRuntimePlugin::default(),
@@ -129,12 +126,20 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 PreUpdate,
+                sync_configured_bindings
+                    .after(InputSystems)
+                    .before(EnhancedInputSystems::Update),
+            )
+            .add_systems(
+                PreUpdate,
                 (
-                    (refresh_character_bindings, sync_capture)
-                        .chain()
+                    sync_character_context
                         .after(InputSystems)
                         .before(EnhancedInputSystems::Update),
-                    sample_actions.after(EnhancedInputSystems::Apply),
+                    sync_capture,
+                    sample_actions
+                        .after(EnhancedInputSystems::Apply)
+                        .after(sync_capture),
                 )
                     .run_if(in_state(LocalScreen::Game)),
             )
@@ -325,7 +330,6 @@ fn activate_local_execution_body(
     mut terrain: ResMut<LocalTerrain>,
     demands: LocalPhysicsDemands,
     roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
-    bindings: Res<LocalBindings>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut debug: Single<&mut Camera, With<DebugCamera>>,
 ) {
@@ -384,7 +388,7 @@ fn activate_local_execution_body(
         ContextActivity::<LocalCharacter>::INACTIVE,
         prototype.materialize_runtime(position, EnvironmentSample::default()),
     ));
-    bindings.attach(&mut commands, character);
+    spawn_character_actions(&mut commands, character);
     commands.spawn((
         Name::new("Local First-Person View"),
         LocalView,
@@ -403,9 +407,8 @@ fn activate_local_execution_body(
     };
 }
 
-pub(super) fn sync_capture(
+fn sync_character_context(
     mut commands: Commands,
-    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     control: Res<LocalControl>,
     character: Option<Single<(Entity, &ContextActivity<LocalCharacter>)>>,
 ) {
@@ -417,7 +420,16 @@ pub(super) fn sync_capture(
             .entity(entity)
             .insert(ContextActivity::<LocalCharacter>::new(captured));
     }
-    set_cursor(&mut cursor, captured);
+}
+
+pub(super) fn sync_capture(
+    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+    control: Res<LocalControl>,
+    character: Query<(), With<LocalCharacter>>,
+) {
+    if !character.is_empty() {
+        set_cursor(&mut cursor, *control == LocalControl::Playing);
+    }
 }
 
 fn set_cursor(cursor: &mut Mut<CursorOptions>, captured: bool) {

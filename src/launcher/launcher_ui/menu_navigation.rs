@@ -10,15 +10,16 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
-use bevy_enhanced_input::prelude::Binding;
+use bevy_enhanced_input::prelude::*;
 
 use super::super::{
     local_game::{LocalControl, LocalScreen, sync_capture},
-    local_input::LocalBindings,
+    local_input::{Function, ShortcutGate, spawn_binding, sync_configured_bindings},
 };
 use super::{
     back_from_launcher_panel,
     controls::{ControlsCapture, ControlsState},
+    game_debug::DebugOverlay,
 };
 
 pub(super) struct MenuNavigationPlugin;
@@ -26,23 +27,33 @@ pub(super) struct MenuNavigationPlugin;
 impl Plugin for MenuNavigationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuBack>()
+            .add_input_context::<ShortcutContext>()
+            .add_input_condition::<ShortcutGate>()
+            .add_systems(Startup, spawn_shortcuts)
             .add_systems(
                 First,
                 reserve_secondary_click.in_set(PickingSystems::PostInput),
             )
             .add_systems(
                 PreUpdate,
-                route_game_menu_input
+                (sync_shortcut_gates, reserve_shortcut_keys)
+                    .chain()
                     .after(InputSystems)
                     .after(PickingSystems::Hover)
+                    .after(sync_configured_bindings)
+                    .before(EnhancedInputSystems::Update)
+                    .before(InputFocusSystems::Dispatch),
+            )
+            .add_systems(
+                PreUpdate,
+                route_shortcuts
+                    .after(EnhancedInputSystems::Update)
                     .before(InputFocusSystems::Dispatch)
-                    .before(sync_capture)
-                    .run_if(in_state(LocalScreen::Game)),
+                    .before(sync_capture),
             )
             .add_systems(
                 Update,
-                (route_launcher_back, back_from_launcher_panel)
-                    .chain()
+                back_from_launcher_panel
                     .after(ControlsCapture)
                     .run_if(in_state(LocalScreen::Launcher)),
             );
@@ -53,93 +64,165 @@ impl Plugin for MenuNavigationPlugin {
 #[derive(Resource, Default)]
 pub(super) struct MenuBack(pub(super) bool);
 
-fn route_launcher_back(
-    mut back: ResMut<MenuBack>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-) {
-    // Read after the focused dialog and binding capture have had a chance to consume input.
-    back.0 = keys.just_pressed(KeyCode::Escape) || secondary_back(&mouse);
+#[derive(Component)]
+struct ShortcutContext;
+
+#[derive(InputAction)]
+#[action_output(bool)]
+struct ShortcutInput;
+
+#[derive(Clone, Copy, Component)]
+pub(super) enum Shortcut {
+    PauseOrBack,
+    SecondaryBack,
+    GameMenu,
+    DebugOverlay,
 }
 
-fn route_game_menu_input(
-    mut control: ResMut<LocalControl>,
-    mut back: ResMut<MenuBack>,
+impl Shortcut {
+    fn configurable_function(self) -> Option<Function> {
+        match self {
+            Self::GameMenu => Some(Function::GameMenu),
+            Self::DebugOverlay => Some(Function::DebugOverlay),
+            Self::PauseOrBack | Self::SecondaryBack => None,
+        }
+    }
+}
+
+fn spawn_shortcuts(mut commands: Commands) {
+    let context = commands.spawn(ShortcutContext).id();
+    // Escape and secondary Back are host controls, not editable slots.
+    for (shortcut, reserved_binding) in [
+        (Shortcut::PauseOrBack, Some(KeyCode::Escape.into())),
+        (Shortcut::SecondaryBack, Some(MouseButton::Right.into())),
+        (Shortcut::GameMenu, None),
+        (Shortcut::DebugOverlay, None),
+    ] {
+        let mut action = commands.spawn((
+            shortcut,
+            Action::<ShortcutInput>::new(),
+            ActionOf::<ShortcutContext>::new(context),
+            ActionSettings {
+                require_reset: reserved_binding.is_none(),
+                ..Default::default()
+            },
+        ));
+        if let Some(function) = shortcut.configurable_function() {
+            action.insert(function);
+        }
+        let action = action.id();
+        if let Some(binding) = reserved_binding {
+            spawn_binding(&mut commands, action, binding, true);
+        }
+    }
+}
+
+fn sync_shortcut_gates(
+    screen: Res<State<LocalScreen>>,
+    control: Res<LocalControl>,
     controls: Res<ControlsState>,
-    bindings: Res<LocalBindings>,
-    window: Single<(Entity, &Window), With<PrimaryWindow>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window, With<PrimaryWindow>>,
     hover: Res<HoverMap>,
     ui: Query<(), With<Node>>,
+    shortcuts: Query<&Shortcut>,
+    mut gates: Query<(&Binding, &BindingOf, &mut ShortcutGate)>,
+) {
+    let game_shortcuts = *screen.get() == LocalScreen::Game
+        && *control != LocalControl::Loading
+        && controls.capture.is_none();
+    let primary_on_ui = *control != LocalControl::Playing
+        && hover
+            .0
+            .get(&PointerId::Mouse)
+            .is_some_and(|hits| hits.keys().any(|&target| ui.contains(target)));
+    for (binding, action, mut gate) in &mut gates {
+        let shortcut = shortcuts.get(action.0).expect("shortcut binding owner");
+        let blocked = !window.focused
+            || (shortcut.configurable_function().is_some() && !game_shortcuts)
+            || (*binding == MouseButton::Left.into() && primary_on_ui);
+        // Keep evaluating Press on blocked bindings so a held click cannot fire
+        // later just because its pointer moved off the widget.
+        if gate.blocked != blocked {
+            gate.blocked = blocked;
+        }
+    }
+}
+
+fn reserve_shortcut_keys(
+    window: Single<Entity, With<PrimaryWindow>>,
+    shortcuts: Query<(&Binding, &ShortcutGate)>,
     mut keyboard: ResMut<Messages<KeyboardInput>>,
     mut cursor: Local<MessageCursor<KeyboardInput>>,
 ) {
-    back.0 = false;
-    let (entity, window) = *window;
-    if *control == LocalControl::Loading || controls.capture.is_some() {
-        cursor.clear(&keyboard);
-        return;
-    }
-
-    let is_shortcut = |event: &KeyboardInput| {
-        event.window == entity
+    // Enhanced Input evaluates ButtonInput, not focused KeyboardInput messages.
+    // Filter only the widget delivery; shortcut activation is evaluated by the library.
+    let reserved = |event: &KeyboardInput| {
+        event.window == *window
             && event.state.is_pressed()
-            && (event.key_code == KeyCode::Escape
-                || bindings.game_menu.contains(&event.key_code.into()))
+            && shortcuts
+                .iter()
+                .any(|(binding, gate)| !gate.blocked && *binding == event.key_code.into())
     };
-    let mut escape = false;
-    let mut game_menu = false;
-    if cursor.clone().read(&keyboard).any(is_shortcut) {
-        // A menu shortcut takes precedence over widget input, including Bevy's Tab navigation.
+    if cursor.clone().read(&keyboard).any(reserved) {
         let remaining: Vec<_> = cursor
             .read(&keyboard)
-            .filter(|event| {
-                if !is_shortcut(event) {
-                    return true;
-                }
-                if !event.repeat {
-                    if event.key_code == KeyCode::Escape {
-                        escape = true;
-                    } else {
-                        game_menu = true;
-                    }
-                }
-                false
-            })
+            .filter(|event| !reserved(event))
             .cloned()
             .collect();
         keyboard.clear();
         keyboard.write_batch(remaining);
     }
     cursor.clear(&keyboard);
+}
 
-    game_menu |= bindings.game_menu.iter().any(|binding| {
-        let Binding::MouseButton { button, .. } = *binding else {
-            return false;
-        };
-        // Keep primary clicks on widgets usable when the same button is bound to the menu.
-        mouse.just_pressed(button)
-            && (button != MouseButton::Left
-                || *control == LocalControl::Playing
-                || !hover
-                    .0
-                    .get(&PointerId::Mouse)
-                    .is_some_and(|hits| hits.keys().any(|&target| ui.contains(target))))
-    });
-
+fn route_shortcuts(
+    screen: Res<State<LocalScreen>>,
+    mut control: ResMut<LocalControl>,
+    mut back: ResMut<MenuBack>,
+    overlay: Option<Single<&mut DebugOverlay>>,
+    controls: Res<ControlsState>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    shortcuts: Query<(&Shortcut, &TriggerState)>,
+) {
+    back.0 = false;
+    if controls.capture.is_some() {
+        return;
+    }
+    let mut escape = false;
+    let mut secondary = false;
+    let mut game_menu = false;
+    let mut debug_overlay = false;
+    for (shortcut, state) in &shortcuts {
+        if *state != TriggerState::Fired {
+            continue;
+        }
+        match shortcut {
+            Shortcut::PauseOrBack => escape = true,
+            Shortcut::SecondaryBack => secondary = true,
+            Shortcut::GameMenu => game_menu = true,
+            Shortcut::DebugOverlay => debug_overlay = true,
+        }
+    }
+    if *screen.get() == LocalScreen::Launcher {
+        back.0 = escape || secondary;
+        return;
+    }
+    if *control == LocalControl::Loading {
+        return;
+    }
+    if debug_overlay {
+        let mut overlay = overlay.expect("in-game debug overlay").into_inner();
+        overlay.enabled = !overlay.enabled;
+    }
     if *control == LocalControl::Playing {
         if escape || !window.focused {
             *control = LocalControl::PauseMenu;
         } else if game_menu {
             *control = LocalControl::GameMenu;
         }
-    } else if window.focused {
-        back.0 = escape || game_menu || secondary_back(&mouse);
+    } else {
+        back.0 = escape || game_menu || secondary;
     }
-}
-
-fn secondary_back(mouse: &ButtonInput<MouseButton>) -> bool {
-    mouse.just_pressed(MouseButton::Right)
 }
 
 fn reserve_secondary_click(
@@ -155,7 +238,7 @@ fn reserve_secondary_click(
             )
     };
     if cursor.clone().read(&pointer_inputs).any(is_mouse_secondary) {
-        // Leave raw mouse input for Back and rebinding. Requeue only new picking input.
+        // Leave the device input for Enhanced Input and rebinding; only filter picking.
         let inputs: Vec<_> = cursor
             .read(&pointer_inputs)
             .filter(|input| !is_mouse_secondary(input))

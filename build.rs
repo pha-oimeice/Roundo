@@ -34,7 +34,8 @@ fn deploy_assets(source: &Path, destination: &Path) -> io::Result<()> {
     let staging = destination.with_file_name(".roundo-assets.deploy");
     fs::create_dir(&staging)?;
     // Copy first so a failed copy leaves the previous assets intact.
-    let result = copy_directory_contents(source, &staging).and_then(|()| {
+    let dev = source.join("dev");
+    let result = copy_directory_contents(source, &staging, Some(&dev)).and_then(|()| {
         match fs::remove_dir_all(destination) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -77,28 +78,36 @@ fn install_config(source: &Path, destination: &Path) -> io::Result<()> {
     let staging = destination.with_file_name(".roundo-config.deploy");
     // A stale staging directory requires inspection rather than automatic reuse.
     fs::create_dir(&staging)?;
-    let result =
-        copy_directory_contents(source, &staging).and_then(|()| fs::rename(&staging, destination));
+    let result = copy_directory_contents(source, &staging, None)
+        .and_then(|()| fs::rename(&staging, destination));
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
     result
 }
 
-fn copy_directory_contents(source: &Path, destination: &Path) -> io::Result<()> {
+fn copy_directory_contents(
+    source: &Path,
+    destination: &Path,
+    excluded_directory: Option<&Path>,
+) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
-        let target = destination.join(entry.file_name());
+        let path = entry.path();
         let file_type = entry.file_type()?;
+        if file_type.is_dir() && excluded_directory == Some(path.as_path()) {
+            continue;
+        }
+        let target = destination.join(entry.file_name());
         if file_type.is_dir() {
             fs::create_dir(&target)?;
-            copy_directory_contents(&entry.path(), &target)?;
+            copy_directory_contents(&path, &target, excluded_directory)?;
         } else if file_type.is_file() {
-            fs::copy(entry.path(), target)?;
+            fs::copy(&path, target)?;
         } else {
             return Err(io::Error::other(format!(
                 "unsupported bundled file entry: {}",
-                entry.path().display()
+                path.display()
             )));
         }
     }

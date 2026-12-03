@@ -32,6 +32,10 @@ functions = ["roundo.look"]
 display_name = "Game Menu"
 functions = ["roundo.game-menu"]
 
+[input_slots.debug-overlay]
+display_name = "Debug Overlay"
+functions = ["roundo.debug-overlay"]
+
 # Each action (input slot ID) must occur exactly once across these groups.
 [[input_categories]]
 name = "Movement"
@@ -43,11 +47,15 @@ actions = ["look"]
 
 [[input_categories]]
 name = "Interface"
-actions = ["game-menu"]
+actions = ["game-menu", "debug-overlay"]
 
 [[input_bindings]]
 slot = "game-menu"
 key = "tab"
+
+[[input_bindings]]
+slot = "debug-overlay"
+key = "f3"
 
 [[input_bindings]]
 slot = "look"

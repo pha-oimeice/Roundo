@@ -6,7 +6,7 @@ use roundo_infrastructure::user_config::{
     ClientSettingsConfig, ConfigDirectory, MAX_CHUNK_VIEW_DISTANCE, MIN_CHUNK_VIEW_DISTANCE,
 };
 
-use super::local_input::LocalBindings;
+use super::local_input::validate_input_functions;
 use roundo_local_coordinate::WorldRenderSettings;
 
 #[derive(bevy::prelude::Resource)]
@@ -16,6 +16,8 @@ pub(crate) struct ClientConfigStore {
 
 impl ClientConfigStore {
     pub(crate) fn new(config: ClientConfig) -> Self {
+        validate_input_functions(&config.settings)
+            .unwrap_or_else(|error| panic!("Invalid client/input.toml: {error}"));
         Self {
             settings: config.settings,
         }
@@ -63,7 +65,7 @@ impl ClientConfigStore {
         action: &str,
         previous: Option<ClientInputKey>,
         replacement: Option<ClientInputKey>,
-    ) -> Result<Option<LocalBindings>, String> {
+    ) -> Result<(), String> {
         if !self.settings.input_slots.contains_key(action) {
             return Err(format!("Unknown action `{action}`"));
         }
@@ -78,7 +80,7 @@ impl ClientConfigStore {
             })
             .transpose()?;
         if previous == replacement {
-            return Ok(None);
+            return Ok(());
         }
         if let Some(key) = replacement {
             if edges
@@ -95,10 +97,10 @@ impl ClientConfigStore {
         } else if let Some(index) = index {
             edges.remove(index);
         }
-        let bindings = LocalBindings::resolve(&updated)?;
+        validate_input_functions(&updated)?;
         ConfigDirectory::executable().save_client_input(&updated)?;
         self.settings = updated;
-        Ok(Some(bindings))
+        Ok(())
     }
 }
 

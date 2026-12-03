@@ -8,7 +8,7 @@ use bevy::{
     text::{EditableText, TextEditChange},
 };
 
-use super::menu_emoji_scene;
+use super::{menu_emoji_scene, menu_icons};
 
 pub(super) const SEARCH_FIELD_WIDTH_PX: f32 = 240.0;
 const SEARCH_FIELD_HEIGHT_PX: f32 = 36.0;
@@ -45,7 +45,7 @@ pub(super) fn search_field_scene(
         }
         InheritableFont { font: font, font_size: FontSize::Px(16.0) }
         Children [
-            @menu_emoji_scene(emoji, "🔍", 16.0)
+            @menu_emoji_scene(emoji, menu_icons::SEARCH, 16.0)
             --
             @FeathersTextInput
             AccessibleLabel(label)
