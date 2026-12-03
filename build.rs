@@ -1,4 +1,4 @@
-//! Deploys bundled assets and Mods and installs initial configuration beside the launcher.
+//! Deploys bundled assets, Mods, and configuration beside the launcher.
 
 use std::{fs, io, path::Path};
 
@@ -26,8 +26,8 @@ fn main() {
         .expect("failed to deploy assets beside the launcher executable");
     copy_mods(&mods, &profile.join("mods"))
         .expect("failed to deploy Mods beside the launcher executable");
-    install_config(&config, &profile.join("config"))
-        .expect("failed to install categorized configuration beside the launcher executable");
+    copy_directory_contents(&config, &profile.join("config"), None)
+        .expect("failed to deploy categorized configuration beside the launcher executable");
 }
 
 fn deploy_assets(source: &Path, destination: &Path) -> io::Result<()> {
@@ -64,34 +64,14 @@ fn copy_mods(source: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// Never overwrite installed configuration, especially its ID checkpoint.
-fn install_config(source: &Path, destination: &Path) -> io::Result<()> {
-    if destination.try_exists()? {
-        if !destination.is_dir() {
-            return Err(io::Error::other(format!(
-                "configuration root is not a directory: {}",
-                destination.display()
-            )));
-        }
-        return Ok(());
-    }
-    let staging = destination.with_file_name(".roundo-config.deploy");
-    // A stale staging directory requires inspection rather than automatic reuse.
-    fs::create_dir(&staging)?;
-    let result = copy_directory_contents(source, &staging, None)
-        .and_then(|()| fs::rename(&staging, destination));
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    result
-}
-
 fn copy_directory_contents(
     source: &Path,
     destination: &Path,
     excluded_directory: Option<&Path>,
 ) -> io::Result<()> {
-    for entry in fs::read_dir(source)? {
+    let entries = fs::read_dir(source)?;
+    fs::create_dir_all(destination)?;
+    for entry in entries {
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
@@ -100,7 +80,6 @@ fn copy_directory_contents(
         }
         let target = destination.join(entry.file_name());
         if file_type.is_dir() {
-            fs::create_dir(&target)?;
             copy_directory_contents(&path, &target, excluded_directory)?;
         } else if file_type.is_file() {
             fs::copy(&path, target)?;
