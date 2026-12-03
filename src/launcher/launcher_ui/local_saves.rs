@@ -32,7 +32,7 @@ use bevy::{
 };
 use chrono::{DateTime, Utc};
 use roundo_infrastructure::user_config::{
-    ConfigDirectory, LauncherEntryId, LocalSaveRecord, LocalTerrainAlgorithm,
+    LauncherEntryId, LocalSaveRecord, LocalTerrainAlgorithm, SaveDirectory,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -134,7 +134,7 @@ struct LocalLoadingView;
 struct LocalLoadingStatus;
 
 pub(super) fn local_save_list_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
-    let rows = ConfigDirectory::executable()
+    let rows = SaveDirectory::executable()
         .load_launcher_entries::<LocalSaveRecord>()
         .unwrap_or_else(|error| panic!("{error}"))
         .into_iter()
@@ -375,7 +375,7 @@ fn create_save(
         play_time: Duration::ZERO,
         terrain_algorithm: Some(terrain_algorithm),
     };
-    let id = match ConfigDirectory::executable().create_launcher_entry(record.clone()) {
+    let id = match SaveDirectory::executable().create_launcher_entry(record.clone()) {
         Ok(id) => id,
         Err(error) => return feedback.report(DirectoryKind::Local, error),
     };
@@ -532,7 +532,7 @@ fn delete_save(
         && let Ok(save) = saves.get(row)
     {
         if let Err(error) =
-            ConfigDirectory::executable().remove_launcher_entry::<LocalSaveRecord>(save.id)
+            SaveDirectory::executable().remove_launcher_entry::<LocalSaveRecord>(save.id)
         {
             return feedback.report(DirectoryKind::Local, error);
         }
@@ -584,7 +584,7 @@ fn load_save(
         if listed_algorithm.is_none() {
             return;
         }
-        let current = match ConfigDirectory::executable().load_launcher_entry::<LocalSaveRecord>(save_id) {
+        let current = match SaveDirectory::executable().load_launcher_entry::<LocalSaveRecord>(save_id) {
             Ok(record) => record,
             Err(error) => {
                 return world
@@ -745,7 +745,7 @@ fn save_session_on_app_exit(
 
 fn save_play_time(active: &ActiveLocalSave, save: &LocalSave) -> Result<LocalSaveRecord, String> {
     let elapsed = active.started_at.elapsed();
-    ConfigDirectory::executable().update_launcher_entry(save.id, |record: &mut LocalSaveRecord| {
+    SaveDirectory::executable().update_launcher_entry(save.id, |record: &mut LocalSaveRecord| {
         record.play_time = record
             .play_time
             .checked_add(elapsed)

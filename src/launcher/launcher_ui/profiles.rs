@@ -24,7 +24,7 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::Activate,
 };
-use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, ProfileRecord};
+use roundo_infrastructure::user_config::{LauncherEntryId, ProfileRecord, SaveDirectory};
 
 const PROFILE_NAME: TextField = TextField {
     label: "Name",
@@ -126,7 +126,7 @@ pub(super) fn profile_list_scene(
     font: Handle<Font>,
     emoji: Handle<Font>,
 ) -> impl Scene + use<> {
-    let (profiles, selected) = ConfigDirectory::executable()
+    let (profiles, selected) = SaveDirectory::executable()
         .load_profiles()
         .unwrap_or_else(|error| panic!("{error}"));
     world.insert_resource(SelectedProfile(selected));
@@ -224,7 +224,7 @@ fn create_profile(
         return;
     };
     let profile = ProfileRecord { name };
-    let id = match ConfigDirectory::executable().create_launcher_entry(profile.clone()) {
+    let id = match SaveDirectory::executable().create_launcher_entry(profile.clone()) {
         Ok(id) => id,
         Err(error) => return feedback.report(DirectoryKind::Profile, error),
     };
@@ -312,7 +312,7 @@ fn toggle_profile_selection(
     if !visibility.get() {
         return;
     }
-    match ConfigDirectory::executable().toggle_profile_selection(row.id, selected.0) {
+    match SaveDirectory::executable().toggle_profile_selection(row.id, selected.0) {
         Ok(selection) => {
             selected.0 = selection;
             feedback.clear(DirectoryKind::Profile);
@@ -334,7 +334,7 @@ fn delete_profile(
     let row = buttons.get(event.entity).expect("delete profile button").0;
     let Ok(profile) = rows.get(row) else { return };
     if let Err(error) =
-        ConfigDirectory::executable().remove_launcher_entry::<ProfileRecord>(profile.id)
+        SaveDirectory::executable().remove_launcher_entry::<ProfileRecord>(profile.id)
     {
         return feedback.report(DirectoryKind::Profile, error);
     }

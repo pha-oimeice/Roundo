@@ -23,7 +23,7 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::Activate,
 };
-use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, RemoteServerRecord};
+use roundo_infrastructure::user_config::{LauncherEntryId, RemoteServerRecord, SaveDirectory};
 
 const NEW_SERVER_NAME: TextField = TextField {
     label: "Name",
@@ -84,7 +84,7 @@ struct RemoteRow {
 struct RemoteRowAction(Entity);
 
 pub(super) fn remote_server_list_scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
-    let rows = ConfigDirectory::executable()
+    let rows = SaveDirectory::executable()
         .load_launcher_entries::<RemoteServerRecord>()
         .unwrap_or_else(|error| panic!("{error}"))
         .into_iter()
@@ -246,7 +246,7 @@ fn add_row(
     let Some(record) = form_values(&name, &address) else {
         return;
     };
-    let id = match ConfigDirectory::executable().create_launcher_entry(record.clone()) {
+    let id = match SaveDirectory::executable().create_launcher_entry(record.clone()) {
         Ok(id) => id,
         Err(error) => return feedback.report(DirectoryKind::Remote, error),
     };
@@ -391,7 +391,7 @@ fn save_row(
     let Some(draft) = form_values(name, address).filter(|draft| draft != &entry.record) else {
         return;
     };
-    match ConfigDirectory::executable().update_launcher_entry(
+    match SaveDirectory::executable().update_launcher_entry(
         entry.id,
         |record: &mut RemoteServerRecord| {
             if *record != entry.record {
@@ -426,7 +426,7 @@ fn remove_row(
         .0;
     let entry = rows.get(row).expect("remote row");
     if let Err(error) =
-        ConfigDirectory::executable().remove_launcher_entry::<RemoteServerRecord>(entry.id)
+        SaveDirectory::executable().remove_launcher_entry::<RemoteServerRecord>(entry.id)
     {
         return feedback.report(DirectoryKind::Remote, error);
     }

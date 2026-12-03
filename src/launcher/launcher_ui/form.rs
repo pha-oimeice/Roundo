@@ -10,7 +10,7 @@ use bevy::{
     text::{EditableText, TextEdit},
     ui::InteractionDisabled,
 };
-use roundo_infrastructure::user_config::{ConfigDirectory, LauncherEntryId, LauncherRecord};
+use roundo_infrastructure::user_config::{LauncherEntryId, LauncherRecord, SaveDirectory};
 
 use super::{
     SIDEBAR,
@@ -131,7 +131,7 @@ impl TextField {
             replace_input(input, committed_name);
             return None;
         }
-        let result = ConfigDirectory::executable().update_launcher_entry(id, |record: &mut T| {
+        let result = SaveDirectory::executable().update_launcher_entry(id, |record: &mut T| {
             let current = name_field(record);
             if *current != committed_name {
                 return Err("name changed on disk; reopen the launcher before renaming".into());

@@ -1,4 +1,4 @@
-//! Persistent client settings, server gameplay, and shared resource configuration.
+//! Client settings, server and shared configuration, and launcher save records.
 
 mod client_settings;
 mod config_directory;
@@ -10,7 +10,7 @@ pub use client_settings::*;
 pub use config_directory::ConfigDirectory;
 pub use launcher_records::{
     LauncherEntryId, LauncherRecord, LocalSaveRecord, LocalTerrainAlgorithm, ProfileRecord,
-    RemoteServerRecord,
+    RemoteServerRecord, SaveDirectory,
 };
 pub use process_config::*;
 

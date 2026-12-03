@@ -1,11 +1,9 @@
-use crate::{
-    ConfigDirectory,
-    config_document::{ConfigDocument, ReadConfig},
-};
+use crate::config_document::{ConfigDocument, ReadConfig};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     fmt,
+    path::PathBuf,
     time::{Duration, SystemTime},
 };
 use uuid::{Uuid, Variant};
@@ -124,7 +122,7 @@ mod private {
     }
 
     impl Schema for ProfileRecord {
-        const PATH: &'static str = "client/profiles.toml";
+        const PATH: &'static str = "profiles.toml";
         const SUPPORTS_SELECTION: bool = true;
 
         fn validate(&self) -> Result<(), &'static str> {
@@ -133,7 +131,7 @@ mod private {
     }
 
     impl Schema for LocalSaveRecord {
-        const PATH: &'static str = "client/local.toml";
+        const PATH: &'static str = "local.toml";
 
         fn validate(&self) -> Result<(), &'static str> {
             require_text(&self.name, "save name must not be empty")
@@ -154,7 +152,7 @@ mod private {
     }
 
     impl Schema for RemoteServerRecord {
-        const PATH: &'static str = "client/remote.toml";
+        const PATH: &'static str = "remote.toml";
 
         fn validate(&self) -> Result<(), &'static str> {
             require_text(&self.name, "server name must not be empty")?;
@@ -174,7 +172,21 @@ struct RecordDocument<T: LauncherRecord> {
 
 impl<T: LauncherRecord> ReadConfig for RecordDocument<T> {}
 
-impl ConfigDirectory {
+/// User-created launcher records under `saves`, separate from bundled configuration.
+#[derive(Clone, Debug)]
+pub struct SaveDirectory {
+    root: PathBuf,
+}
+
+impl SaveDirectory {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn executable() -> Self {
+        Self::new(roundo_toolbox::fs::get_exe_root_path().join("saves"))
+    }
+
     pub fn load_profiles(
         &self,
     ) -> Result<
@@ -279,6 +291,9 @@ impl ConfigDirectory {
     fn open_launcher_entries<T: LauncherRecord>(
         &self,
     ) -> Result<(ConfigDocument, RecordDocument<T>), String> {
+        std::fs::create_dir_all(&self.root).map_err(|error| {
+            format!("cannot create saves directory {}: {error}", self.root.display())
+        })?;
         let path = self.root.join(T::PATH);
         let document = ConfigDocument::open_optional(path)?;
         let records: RecordDocument<T> = document.read()?;
