@@ -6,13 +6,18 @@
 use avian3d::prelude::{CollisionEventsEnabled, Sensor};
 use bevy::prelude::{Component, Entity, Transform};
 
-/// Opts an entire object into discrete portal teleportation.
+/// Explicitly opts an object into a portal teleportation mode.
 ///
-/// Put this marker on the object's root entity. For a compound rigid body,
-/// place it on the rigid-body entity rather than on an individual collider.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Attach this to the object's root entity, not a child collider. An object
+/// without this component cannot traverse a portal.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(Transform)]
-pub struct AtomicTeleportableObject;
+pub enum TeleportObject {
+    /// Changes only the object's position in one physics step.
+    Discrete,
+    /// Selects continuous traversal, which is not implemented. Does not teleport.
+    Continuous,
+}
 
 /// A block-attached portal entrance linked to another portal entity.
 ///

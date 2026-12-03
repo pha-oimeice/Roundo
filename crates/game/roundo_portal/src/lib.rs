@@ -1,26 +1,24 @@
 //! Discrete, whole-object teleportation through block-attached portals.
 //!
 //! A portal is represented by a thin sensor collider carrying [`Portal`]. It
-//! can be parented to the entity that owns the host block. Teleportable objects
-//! opt in by placing [`AtomicTeleportableObject`] on their root entity (the
-//! rigid-body entity when physics is involved). Voxel local coordinates and
-//! their chunks deliberately do not opt in.
+//! can be parented to the entity that owns the host block. Objects opt in by
+//! placing [`TeleportObject::Discrete`] on their root entity (the rigid-body
+//! entity when physics is involved). [`TeleportObject::Continuous`] is not
+//! handled by this plugin.
 //!
-//! Endpoint scale is intentionally excluded from teleport mapping. Translation
-//! and rotation form a rigid mapping, so mass, shape, damping, and other body
-//! properties remain unchanged while linear and angular velocities rotate into
-//! the destination frame.
+//! The endpoint positions and orientations map only the object's position;
+//! endpoint scale is ignored. The object keeps its orientation, velocities,
+//! accelerations, and all other physical properties.
 
 pub mod attributes;
-pub use attributes::{AtomicTeleportableObject, Portal};
+pub use attributes::{Portal, TeleportObject};
 
 use avian3d::prelude::{
-    AngularVelocity, CollisionStart, Collisions, LinearVelocity, PhysicsSchedule,
-    PhysicsStepSystems, Position, RigidBodyColliders, Rotation,
+    CollisionStart, Collisions, PhysicsSchedule, PhysicsStepSystems, Position, RigidBodyColliders,
 };
 use bevy::prelude::{
     App, ChildOf, Commands, Component, Entity, GlobalTransform, IntoScheduleConfigs, MessageReader,
-    Plugin, Quat, Query, Transform, Vec3, With,
+    Plugin, Quat, Query, Transform, Vec3,
 };
 use std::collections::HashSet;
 use std::f32::consts::PI;
@@ -51,10 +49,7 @@ struct PortalExitGuard {
 fn release_departed_objects(
     mut commands: Commands,
     collisions: Collisions,
-    guarded_objects: Query<
-        (Entity, &PortalExitGuard, Option<&RigidBodyColliders>),
-        With<AtomicTeleportableObject>,
-    >,
+    guarded_objects: Query<(Entity, &PortalExitGuard, Option<&RigidBodyColliders>)>,
 ) {
     for (object, guard, rigid_body_colliders) in &guarded_objects {
         let still_inside_destination = collisions.contains(object, guard.portal)
@@ -76,16 +71,13 @@ fn teleport_entering_objects(
     mut collision_starts: MessageReader<CollisionStart>,
     portals: Query<(&Portal, &GlobalTransform)>,
     parent_transforms: Query<&GlobalTransform>,
-    tagged_objects: Query<(), With<AtomicTeleportableObject>>,
+    teleport_objects: Query<&TeleportObject>,
     exit_guards: Query<&PortalExitGuard>,
     mut objects: Query<(
         &GlobalTransform,
         &mut Transform,
         Option<&ChildOf>,
         Option<&mut Position>,
-        Option<&mut Rotation>,
-        Option<&mut LinearVelocity>,
-        Option<&mut AngularVelocity>,
     )>,
 ) {
     let mut teleported_this_step = HashSet::new();
@@ -95,13 +87,13 @@ fn teleport_entering_objects(
         let Some((source_entity, object_entity)) = portal_collision(collision, &portals) else {
             continue;
         };
-        if !tagged_objects.contains(object_entity)
-            || teleported_this_step.contains(&object_entity)
-            || {
-                let exit_guard = exit_guards.get(object_entity);
-                exit_guard.is_ok_and(|guard| guard.portal == source_entity)
-            }
-        {
+        let Ok(TeleportObject::Discrete) = teleport_objects.get(object_entity) else {
+            continue;
+        };
+        if teleported_this_step.contains(&object_entity) || {
+            let exit_guard = exit_guards.get(object_entity);
+            exit_guard.is_ok_and(|guard| guard.portal == source_entity)
+        } {
             continue;
         }
 
@@ -112,57 +104,34 @@ fn teleport_entering_objects(
         let Ok((_, destination_transform)) = portals.get(destination_entity) else {
             continue;
         };
-        let Ok((
-            current_global_transform,
-            mut transform,
-            parent,
-            position,
-            rotation,
-            linear_velocity,
-            angular_velocity,
-        )) = objects.get_mut(object_entity)
+        let Ok((global_transform, mut transform, parent, position)) =
+            objects.get_mut(object_entity)
         else {
             continue;
         };
 
-        let mapping = PortalMapping::between(source_transform, destination_transform);
-        let current_world_transform = current_global_transform.compute_transform();
-        let current_translation = position
+        let current_position = position
             .as_deref()
-            .map_or(current_world_transform.translation, |position| position.0);
-        let current_rotation = rotation
-            .as_deref()
-            .map_or(current_world_transform.rotation, |rotation| {
-                Quat::from(*rotation)
-            });
-        let mapped_translation = mapping.map_point(current_translation);
-        let mapped_rotation = mapping.map_rotation(current_rotation);
-        teleported_this_step.insert(object_entity);
+            .map_or_else(|| global_transform.translation(), |position| position.0);
+        let mapped_position =
+            map_position(source_transform, destination_transform, current_position);
+        let local_translation = if let Some(parent) = parent {
+            let Ok(parent_transform) = parent_transforms.get(parent.parent()) else {
+                continue;
+            };
+            parent_transform
+                .affine()
+                .inverse()
+                .transform_point3(mapped_position)
+        } else {
+            mapped_position
+        };
 
-        let mut mapped_world_transform = current_world_transform;
-        mapped_world_transform.translation = mapped_translation;
-        mapped_world_transform.rotation = mapped_rotation;
-        *transform = parent
-            .and_then(|parent| {
-                let parent_transform = parent_transforms.get(parent.parent());
-                parent_transform.ok()
-            })
-            .map_or(mapped_world_transform, |parent_transform| {
-                GlobalTransform::from(mapped_world_transform).reparented_to(parent_transform)
-            });
-
+        transform.translation = local_translation;
         if let Some(mut position) = position {
-            position.0 = mapped_translation;
+            position.0 = mapped_position;
         }
-        if let Some(mut rotation) = rotation {
-            *rotation = Rotation::from(mapped_rotation);
-        }
-        if let Some(mut linear_velocity) = linear_velocity {
-            linear_velocity.0 = mapping.map_vector(linear_velocity.0);
-        }
-        if let Some(mut angular_velocity) = angular_velocity {
-            angular_velocity.0 = mapping.map_vector(angular_velocity.0);
-        }
+        teleported_this_step.insert(object_entity);
 
         commands.entity(object_entity).insert(PortalExitGuard {
             portal: destination_entity,
@@ -189,36 +158,12 @@ fn portal_collision(
     None
 }
 
-#[derive(Clone, Copy, Debug)]
-struct PortalMapping {
-    source_translation: Vec3,
-    destination_translation: Vec3,
-    rotation: Quat,
-}
+fn map_position(source: &GlobalTransform, destination: &GlobalTransform, position: Vec3) -> Vec3 {
+    let (_, source_rotation, source_translation) = source.to_scale_rotation_translation();
+    let (_, destination_rotation, destination_translation) =
+        destination.to_scale_rotation_translation();
+    let turn_through_portal = Quat::from_rotation_y(PI);
+    let rotation = destination_rotation * turn_through_portal * source_rotation.inverse();
 
-impl PortalMapping {
-    fn between(source: &GlobalTransform, destination: &GlobalTransform) -> Self {
-        let (_, source_rotation, source_translation) = source.to_scale_rotation_translation();
-        let (_, destination_rotation, destination_translation) =
-            destination.to_scale_rotation_translation();
-        let turn_through_portal = Quat::from_rotation_y(PI);
-
-        Self {
-            source_translation,
-            destination_translation,
-            rotation: destination_rotation * turn_through_portal * source_rotation.inverse(),
-        }
-    }
-
-    fn map_point(self, point: Vec3) -> Vec3 {
-        self.destination_translation + self.map_vector(point - self.source_translation)
-    }
-
-    fn map_rotation(self, rotation: Quat) -> Quat {
-        (self.rotation * rotation).normalize()
-    }
-
-    fn map_vector(self, vector: Vec3) -> Vec3 {
-        self.rotation * vector
-    }
+    destination_translation + rotation * (position - source_translation)
 }
