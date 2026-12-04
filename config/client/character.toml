@@ -2,13 +2,125 @@ model = "models/character/UAL/Mannequin_F_UAL1.glb"
 
 [animations]
 idle = "Idle_Loop"
-run = "Jog_Fwd_Loop"
-jump_start = "Jump_Start"
-airborne = "Jump_Loop"
-land = "Jump_Land"
+run = "walk"
+jump_start = "takeoff"
+airborne = "airborne"
+land = "land"
+transition_seconds = 0.12
+
+[animations.actions.walk]
+# The torso follows the gait, but only the legs are reserved by walking.
+clip = "Walk_Loop"
+joint_set = "legs"
+looping = true
+
+[animations.actions.takeoff]
+clip = "Jump_Start"
+joint_set = "full_body"
+looping = false
+
+[animations.actions.airborne]
+clip = "Jump_Loop"
+joint_set = "full_body"
+looping = true
+
+[animations.actions.land]
+clip = "Jump_Land"
+joint_set = "full_body"
+looping = false
+
+[joint_sets]
+legs = [
+    "left_thigh", "left_shin", "left_foot", "left_forefoot", "left_toe_tip",
+    "right_thigh", "right_shin", "right_foot", "right_forefoot", "right_toe_tip",
+]
+full_body = [
+    "skeleton_root", "pelvis", "lower_spine", "middle_spine", "upper_spine", "neck", "head",
+    "left_collarbone", "left_upper_arm", "left_forearm", "left_hand",
+    "left_thumb_1", "left_thumb_2", "left_thumb_3", "left_thumb_tip",
+    "left_index_1", "left_index_2", "left_index_3", "left_index_tip",
+    "left_middle_1", "left_middle_2", "left_middle_3", "left_middle_tip",
+    "left_ring_1", "left_ring_2", "left_ring_3", "left_ring_tip",
+    "left_pinky_1", "left_pinky_2", "left_pinky_3", "left_pinky_tip",
+    "right_collarbone", "right_upper_arm", "right_forearm", "right_hand",
+    "right_thumb_1", "right_thumb_2", "right_thumb_3", "right_thumb_tip",
+    "right_index_1", "right_index_2", "right_index_3", "right_index_tip",
+    "right_middle_1", "right_middle_2", "right_middle_3", "right_middle_tip",
+    "right_ring_1", "right_ring_2", "right_ring_3", "right_ring_tip",
+    "right_pinky_1", "right_pinky_2", "right_pinky_3", "right_pinky_tip",
+    "left_thigh", "left_shin", "left_foot", "left_forefoot", "left_toe_tip",
+    "right_thigh", "right_shin", "right_foot", "right_forefoot", "right_toe_tip",
+]
+
+[joints]
+head = "Head"
+left_collarbone = "clavicle_l"
+left_foot = "foot_l"
+left_forearm = "lowerarm_l"
+left_forefoot = "ball_l"
+left_hand = "hand_l"
+left_index_1 = "index_01_l"
+left_index_2 = "index_02_l"
+left_index_3 = "index_03_l"
+left_index_tip = "index_04_leaf_l"
+left_middle_1 = "middle_01_l"
+left_middle_2 = "middle_02_l"
+left_middle_3 = "middle_03_l"
+left_middle_tip = "middle_04_leaf_l"
+left_pinky_1 = "pinky_01_l"
+left_pinky_2 = "pinky_02_l"
+left_pinky_3 = "pinky_03_l"
+left_pinky_tip = "pinky_04_leaf_l"
+left_ring_1 = "ring_01_l"
+left_ring_2 = "ring_02_l"
+left_ring_3 = "ring_03_l"
+left_ring_tip = "ring_04_leaf_l"
+left_shin = "calf_l"
+left_thigh = "thigh_l"
+left_thumb_1 = "thumb_01_l"
+left_thumb_2 = "thumb_02_l"
+left_thumb_3 = "thumb_03_l"
+left_thumb_tip = "thumb_04_leaf_l"
+left_toe_tip = "ball_leaf_l"
+left_upper_arm = "upperarm_l"
+lower_spine = "spine_01"
+middle_spine = "spine_02"
+neck = "neck_01"
+pelvis = "pelvis"
+right_collarbone = "clavicle_r"
+right_foot = "foot_r"
+right_forearm = "lowerarm_r"
+right_forefoot = "ball_r"
+right_hand = "hand_r"
+right_index_1 = "index_01_r"
+right_index_2 = "index_02_r"
+right_index_3 = "index_03_r"
+right_index_tip = "index_04_leaf_r"
+right_middle_1 = "middle_01_r"
+right_middle_2 = "middle_02_r"
+right_middle_3 = "middle_03_r"
+right_middle_tip = "middle_04_leaf_r"
+right_pinky_1 = "pinky_01_r"
+right_pinky_2 = "pinky_02_r"
+right_pinky_3 = "pinky_03_r"
+right_pinky_tip = "pinky_04_leaf_r"
+right_ring_1 = "ring_01_r"
+right_ring_2 = "ring_02_r"
+right_ring_3 = "ring_03_r"
+right_ring_tip = "ring_04_leaf_r"
+right_shin = "calf_r"
+right_thigh = "thigh_r"
+right_thumb_1 = "thumb_01_r"
+right_thumb_2 = "thumb_02_r"
+right_thumb_3 = "thumb_03_r"
+right_thumb_tip = "thumb_04_leaf_r"
+right_toe_tip = "ball_leaf_r"
+right_upper_arm = "upperarm_r"
+skeleton_root = "root"
+upper_spine = "spine_03"
 
 [head_look]
-head_bone = "Head"
+head_joint = "head"
 head_forward = [0.0, 0.0, 1.0]
 follow_fraction = 0.75
 yaw_limit_degrees = 60.0

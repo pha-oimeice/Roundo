@@ -1,15 +1,20 @@
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId},
     gltf::Gltf,
-    mesh::skinning::SkinnedMesh,
     prelude::*,
     world_serialization::{WorldAsset, WorldInstanceReady},
 };
 use roundo_creature::{
-    BodyOrientation, GazeOrientation, GroundJumped, KinematicVelocity, LocomotionState,
+    BodyOrientation, GazeOrientation, GroundJumped, KinematicVelocity, LocalMovementView,
+    LocomotionState,
 };
-use roundo_infrastructure::user_config::ClientCharacterSettingsConfig;
-use std::{collections::HashSet, f32::consts::FRAC_PI_2};
+use roundo_infrastructure::user_config::{
+    ClientCharacterAnimationConfig, ClientCharacterSettingsConfig,
+};
+use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, sync::Arc};
+
+mod pose;
+use pose::{PoseBlend, PoseGraph};
 
 use super::{
     LocalCharacter,
@@ -31,6 +36,8 @@ enum MotionPose {
 pub(super) struct CharacterAnimationMotion {
     pose: MotionPose,
     moving: bool,
+    walking_backward: bool,
+    pub(super) additional_actions: BTreeSet<String>,
 }
 
 impl CharacterAnimationMotion {
@@ -58,14 +65,22 @@ pub(super) fn sample_character_motion(
             &LocomotionState,
             &KinematicVelocity,
             &BodyOrientation,
+            &GazeOrientation,
+            &LocalMovementView,
             &mut CharacterAnimationMotion,
         ),
         With<LocalCharacter>,
     >,
 ) {
-    for (locomotion, velocity, orientation, mut motion) in &mut characters {
-        let body_velocity = orientation.0.inverse() * velocity.0;
-        motion.moving = body_velocity.xz().length_squared() > f32::EPSILON;
+    for (locomotion, velocity, orientation, gaze, movement_view, mut motion) in &mut characters {
+        let to_body = orientation.0.inverse();
+        let body_velocity = to_body * velocity.0;
+        let horizontal_velocity = body_velocity.xz();
+        // BodyOrientation supplies the locomotion plane, not the camera-relative heading.
+        let view_forward = movement_view.0.unwrap_or(gaze.0) * Vec3::NEG_Z;
+        let forward = (to_body * view_forward).xz().normalize_or_zero();
+        motion.moving = horizontal_velocity.length_squared() > f32::EPSILON;
+        motion.walking_backward = horizontal_velocity.dot(forward) < -f32::EPSILON.sqrt();
         motion.pose = match (*locomotion, motion.pose) {
             (LocomotionState::Floating, MotionPose::JumpStart) if body_velocity.y > 0.0 => {
                 MotionPose::JumpStart
@@ -81,126 +96,29 @@ pub(super) fn sample_character_motion(
 }
 
 #[derive(Component)]
-pub(super) struct CharacterAnimationGraph {
-    handle: Handle<AnimationGraph>,
-    nodes: MotionNodes,
-    head: AnimationTargetId,
-}
-
-#[derive(Clone, Copy)]
-struct MotionNodes {
-    idle: AnimationNodeIndex,
-    run: AnimationNodeIndex,
-    jump_start: AnimationNodeIndex,
-    airborne: AnimationNodeIndex,
-    land: AnimationNodeIndex,
-}
-
-impl MotionNodes {
-    fn for_pose(self, pose: MotionPose) -> AnimationNodeIndex {
-        match pose {
-            MotionPose::Idle => self.idle,
-            MotionPose::Run => self.run,
-            MotionPose::JumpStart => self.jump_start,
-            MotionPose::Airborne => self.airborne,
-            MotionPose::Land => self.land,
-        }
-    }
-}
+pub(super) struct CharacterAnimationGraph(Arc<PoseGraph>);
 
 impl CharacterAnimationGraph {
     pub(super) fn build(
         model: &Gltf,
         scene: &WorldAsset,
         config: &ClientCharacterSettingsConfig,
-        clips: &Assets<AnimationClip>,
+        clips: &mut Assets<AnimationClip>,
         graphs: &mut Assets<AnimationGraph>,
     ) -> Result<Self, String> {
-        let mut players = scene
-            .world
-            .iter_entities()
-            .filter(|entity| entity.contains::<AnimationPlayer>());
-        let player = players
-            .next()
-            .filter(|_| players.next().is_none())
-            .ok_or("The default scene must contain exactly one animation player.")?;
-        let joints: HashSet<_> = scene
-            .world
-            .iter_entities()
-            .filter_map(|entity| entity.get::<SkinnedMesh>())
-            .flat_map(|skin| skin.joints.iter().copied())
-            .collect();
-        let mut targets = HashSet::new();
-        let mut repeated = HashSet::new();
-        let mut head = None;
-        let head_name = config.head_look.head_bone.as_str();
-        for entity in scene.world.iter_entities().filter(|entity| {
-            entity
-                .get::<AnimatedBy>()
-                .is_some_and(|owner| owner.0 == player.id())
-        }) {
-            let Some(&target) = entity.get::<AnimationTargetId>() else {
-                continue;
-            };
-            if !targets.insert(target) {
-                repeated.insert(target);
-            }
-            if joints.contains(&entity.id())
-                && entity.contains::<Transform>()
-                && entity.contains::<ChildOf>()
-                && entity
-                    .get::<Name>()
-                    .is_some_and(|name| name.as_str() == head_name)
-                && head.replace(target).is_some()
-            {
-                return Err(format!("head_look.head_bone: `{head_name}` is ambiguous."));
-            }
-        }
-        let head = head.ok_or_else(|| {
-            format!("head_look.head_bone: `{head_name}` is not a joint on the animated rig.")
-        })?;
-        if repeated.contains(&head) {
-            return Err(format!(
-                "head_look.head_bone: `{head_name}` has a non-unique animation target."
-            ));
-        }
+        PoseGraph::build(model, scene, config, clips, graphs).map(|graph| Self(Arc::new(graph)))
+    }
+}
 
-        let mut graph = AnimationGraph::new();
-        let mut add_clip = |role: &str, name: &str| -> Result<AnimationNodeIndex, String> {
-            let handle = model
-                .named_animations
-                .get(name)
-                .ok_or_else(|| format!("animations.{role}: clip `{name}` does not exist."))?;
-            let clip = clips
-                .get(handle)
-                .ok_or_else(|| format!("animations.{role}: clip `{name}` is not loaded."))?;
-            if !clip.duration().is_finite() || clip.duration() <= 0.0 {
-                return Err(format!(
-                    "animations.{role}: clip `{name}` must have a positive duration."
-                ));
-            }
-            if clip.curves().is_empty()
-                || !clip.curves().keys().all(|target| targets.contains(target))
-            {
-                return Err(format!(
-                    "animations.{role}: clip `{name}` does not target this scene's rig."
-                ));
-            }
-            Ok(graph.add_clip(handle.clone(), 1.0, graph.root))
-        };
-        let names = &config.animations;
-        let nodes = MotionNodes {
-            idle: add_clip("idle", &names.idle)?,
-            run: add_clip("run", &names.run)?,
-            jump_start: add_clip("jump_start", &names.jump_start)?,
-            airborne: add_clip("airborne", &names.airborne)?,
-            land: add_clip("land", &names.land)?,
-        };
-        Ok(Self {
-            handle: graphs.add(graph),
-            nodes,
-            head,
-        })
+impl MotionPose {
+    fn action(self, config: &ClientCharacterAnimationConfig) -> Option<&str> {
+        match self {
+            Self::Idle => None,
+            Self::Run => Some(&config.run),
+            Self::JumpStart => Some(&config.jump_start),
+            Self::Airborne => Some(&config.airborne),
+            Self::Land => Some(&config.land),
+        }
     }
 }
 
@@ -209,8 +127,9 @@ pub(super) struct CharacterAnimationPlayback {
     character: Entity,
     model: Entity,
     head: Entity,
-    nodes: MotionNodes,
+    graph: Arc<PoseGraph>,
     current: Option<MotionPose>,
+    blend: PoseBlend,
     look: HeadLookState,
 }
 
@@ -242,72 +161,80 @@ pub(super) fn bind_character_animation(
     let mut heads = children.iter_descendants(ready.entity).filter(|&entity| {
         targets
             .get(entity)
-            .is_ok_and(|(&target, owner)| target == animation.head && owner.0 == player)
+            .is_ok_and(|(&target, owner)| target == animation.0.head && owner.0 == player)
     });
     let head = heads
         .next()
         .filter(|_| heads.next().is_none())
         .expect("validated character scene has one head joint");
     commands.entity(player).insert((
-        AnimationGraphHandle(animation.handle.clone()),
+        AnimationGraphHandle(animation.0.handle.clone()),
         CharacterAnimationPlayback {
             character: body.parent(),
             model: ready.entity,
             head,
-            nodes: animation.nodes,
+            graph: Arc::clone(&animation.0),
             current: None,
+            blend: PoseBlend::default(),
             look: HeadLookState::default(),
         },
     ));
 }
 
 pub(super) fn play_character_motion(
+    time: Res<Time>,
+    config: Res<ClientConfigStore>,
     mut characters: Query<&mut CharacterAnimationMotion>,
     mut players: Query<(&mut AnimationPlayer, &mut CharacterAnimationPlayback)>,
     mut bones: Query<&mut Transform>,
-) {
+) -> bevy::ecs::error::Result {
+    let settings = &config.settings().character.animations;
     for (mut player, mut playback) in &mut players {
-        // Remove our last offset even when the next clip does not animate the head.
+        let playback = &mut *playback;
+        let mut motion = characters
+            .get_mut(playback.character)
+            .expect("local animation player has a live character");
+        let mut pose = motion.pose;
+        if playback.current == Some(pose)
+            && let Some(action) = pose.action(settings)
+            && playback.graph.is_finished(&player, action)
+        {
+            pose = match pose {
+                MotionPose::JumpStart => MotionPose::Airborne,
+                MotionPose::Land => motion.ground_pose(),
+                _ => pose,
+            };
+        }
+        let action = pose.action(settings);
+        let selected = playback.graph.select(action, &motion.additional_actions)?;
+        motion.pose = pose;
         if let Some(base) = playback.look.uncorrected_head.take() {
             bones
                 .get_mut(playback.head)
                 .expect("bound head joint has a transform")
                 .rotation = base;
         }
-        let mut motion = characters
-            .get_mut(playback.character)
-            .expect("local animation player has a live character");
-
-        if playback.current == Some(motion.pose) {
-            let active = player
-                .animation(playback.nodes.for_pose(motion.pose))
-                .expect("motion pose has a playing clip");
-            if !active.is_finished() {
-                continue;
-            }
-            motion.pose = match motion.pose {
-                MotionPose::JumpStart => MotionPose::Airborne,
-                MotionPose::Land => motion.ground_pose(),
-                _ => continue,
-            };
+        playback.blend.update(
+            &playback.graph,
+            &mut player,
+            selected,
+            time.delta_secs(),
+            settings.transition_seconds,
+        );
+        if pose == MotionPose::Run {
+            playback
+                .graph
+                .set_reversed(&mut player, &settings.run, motion.walking_backward);
         }
-
-        let node = playback.nodes.for_pose(motion.pose);
-        let active = player.stop_all().start(node);
-        if matches!(
-            motion.pose,
-            MotionPose::Idle | MotionPose::Run | MotionPose::Airborne
-        ) {
-            active.repeat();
-        }
-        playback.current = Some(motion.pose);
+        playback.current = Some(pose);
     }
+    Ok(())
 }
 
 pub(super) fn apply_character_look(
     time: Res<Time>,
     config: Res<ClientConfigStore>,
-    mut players: Query<&mut CharacterAnimationPlayback>,
+    mut players: Query<(&AnimationPlayer, &mut CharacterAnimationPlayback)>,
     characters: Query<&GazeOrientation, With<LocalCharacter>>,
     view: Option<Single<(&ChildOf, &LocalView)>>,
     hierarchy: Query<&ChildOf>,
@@ -320,7 +247,7 @@ pub(super) fn apply_character_look(
     let (lower, upper) = head_look_bounds(settings);
     let view = view.map(|view| view.into_inner());
 
-    for mut playback in &mut players {
+    for (player, mut playback) in &mut players {
         let gaze = characters
             .get(playback.character)
             .expect("bound character has a logical gaze");
@@ -374,17 +301,18 @@ pub(super) fn apply_character_look(
 
         let parent_in_model = (model_world.inverse() * head_parent_world).normalize();
         let animated = look_angles(parent_in_model * head.rotation * forward);
-        let adjustment = if playback.current == Some(MotionPose::Idle) {
-            // Level the idle head at neutral aim. Keep the animated tilt of other poses.
-            let yaw = if orbit_torso.is_some() {
-                offset.x
-            } else {
-                animated.x + offset.x
-            };
-            (Vec2::new(yaw, offset.y).clamp(lower, upper) - animated).clamp(lower, upper)
+        // Level the head in proportion to its own default-pose contribution.
+        let idle_weight = player
+            .animation(playback.graph.head_idle)
+            .map_or(0.0, |idle| idle.weight());
+        let idle_yaw = if orbit_torso.is_some() {
+            offset.x
         } else {
-            offset
+            animated.x + offset.x
         };
+        let idle_adjustment =
+            (Vec2::new(idle_yaw, offset.y).clamp(lower, upper) - animated).clamp(lower, upper);
+        let adjustment = offset.lerp(idle_adjustment, idle_weight);
         let pitch = adjustment
             .y
             .clamp(-FRAC_PI_2 - animated.y, FRAC_PI_2 - animated.y);

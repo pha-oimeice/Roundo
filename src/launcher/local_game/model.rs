@@ -43,7 +43,7 @@ pub(super) struct CharacterModelAssets<'w> {
     server: Res<'w, AssetServer>,
     models: Res<'w, Assets<Gltf>>,
     scenes: Res<'w, Assets<WorldAsset>>,
-    clips: Res<'w, Assets<AnimationClip>>,
+    clips: ResMut<'w, Assets<AnimationClip>>,
     graphs: ResMut<'w, Assets<AnimationGraph>>,
 }
 
@@ -74,7 +74,7 @@ impl CharacterModelAssets<'_> {
                     model,
                     world,
                     &self.config.settings().character,
-                    &self.clips,
+                    &mut self.clips,
                     &mut self.graphs,
                 )
                 .map_err(|error| format!("Cannot animate character model {path}: {error}"))?;

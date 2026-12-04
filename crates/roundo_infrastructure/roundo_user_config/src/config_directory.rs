@@ -126,6 +126,7 @@ impl ConfigDirectory {
         {
             return Err("client/character.toml: model must be an asset-relative .glb path".into());
         }
+        character.animations.validate()?;
         character.head_look.validate()?;
         let world = self.read("client/world.toml")?;
         let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;

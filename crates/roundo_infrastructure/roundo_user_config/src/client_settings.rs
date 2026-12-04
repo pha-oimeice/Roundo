@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
+    time::Duration,
 };
 
 pub const MIN_MOUSE_SENSITIVITY: f32 = 0.0005;
@@ -84,6 +85,8 @@ impl ClientSettingsConfig {
 pub struct ClientCharacterSettingsConfig {
     /// Path to a GLB with a default scene, relative to the bundled assets directory.
     pub model: PathBuf,
+    pub joints: BTreeMap<String, String>,
+    pub joint_sets: BTreeMap<String, Vec<String>>,
     pub animations: ClientCharacterAnimationConfig,
     pub head_look: ClientHeadLookConfig,
 }
@@ -91,7 +94,7 @@ pub struct ClientCharacterSettingsConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientHeadLookConfig {
-    pub head_bone: String,
+    pub head_joint: String,
     /// Facing direction in the configured bone's local coordinates.
     pub head_forward: [f32; 3],
     pub follow_fraction: f32,
@@ -108,8 +111,8 @@ pub struct ClientHeadLookConfig {
 impl ClientHeadLookConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
         let invalid = |field, rule| Err(format!("client/character.toml: head_look.{field} {rule}"));
-        if self.head_bone.trim().is_empty() {
-            return invalid("head_bone", "must name a bone");
+        if self.head_joint.trim().is_empty() {
+            return invalid("head_joint", "must name a logical joint");
         }
         let length_squared: f32 = self.head_forward.iter().map(|v| v * v).sum();
         if !length_squared.is_finite() || length_squared < f32::MIN_POSITIVE {
@@ -151,6 +154,31 @@ pub struct ClientCharacterAnimationConfig {
     pub jump_start: String,
     pub airborne: String,
     pub land: String,
+    pub transition_seconds: f32,
+    pub actions: BTreeMap<String, ClientSkeletalActionConfig>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSkeletalActionConfig {
+    pub clip: String,
+    /// Logical joints reserved by this action, independent of which joints the clip animates.
+    pub joint_set: String,
+    pub looping: bool,
+}
+
+impl ClientCharacterAnimationConfig {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if !Duration::try_from_secs_f32(self.transition_seconds)
+            .is_ok_and(|duration| !duration.is_zero())
+        {
+            return Err(
+                "client/character.toml: animations.transition_seconds must represent a finite, positive duration."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
