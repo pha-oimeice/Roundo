@@ -38,7 +38,7 @@ use avian3d::{
 use bevy::{
     ecs::{schedule::ScheduleLabel, system::SystemParam},
     prelude::{
-        App, Commands, Component, DetectChanges, Dir3, Entity, FixedUpdate, In,
+        App, Commands, Component, DetectChanges, Dir3, Entity, EntityEvent, FixedUpdate, In,
         IntoScheduleConfigs, Plugin, Quat, Query, Ref, Res, ResMut, Resource, SystemSet, Time,
         Transform, Vec3, With, World,
     },
@@ -49,6 +49,12 @@ use roundo_life::{
     LifeStateWriter,
 };
 use std::collections::HashMap;
+
+/// The motion solver accepted a ground jump and committed its resulting motion.
+#[derive(EntityEvent)]
+pub struct GroundJumped {
+    pub entity: Entity,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, SystemSet)]
 pub enum CreatureMotionSet {

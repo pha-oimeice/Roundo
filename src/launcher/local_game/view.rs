@@ -12,7 +12,7 @@ use roundo_creature::{
 use roundo_local_coordinate::VoxelRaycaster;
 use roundo_rendering::{CreatureSightVisual, LocalCreatureDebugVisual};
 
-use super::{LocalCharacter, LocalIntent};
+use super::{LocalCharacter, LocalIntent, model::LocalCharacterModel};
 use crate::launcher::config_store::ClientConfigStore;
 
 const LOOK_PITCH_LIMIT: f32 = FRAC_PI_2 - 0.01;
@@ -115,6 +115,16 @@ pub(super) fn sync_view(
             &mut Transform,
         )>,
     >,
+    model: Option<
+        Single<
+            (&mut Transform, &mut Visibility),
+            (
+                With<LocalCharacterModel>,
+                Without<LocalCharacter>,
+                Without<LocalView>,
+            ),
+        >,
+    >,
     mut characters: Query<
         (
             &Transform,
@@ -194,7 +204,17 @@ pub(super) fn sync_view(
     });
     camera.translation = orbit_offset.unwrap_or(eye);
     camera.rotation = orbit_camera.map_or(gaze.0, |(rotation, _)| rotation);
-    visual.show_body = orbit_offset.is_some();
+
+    let (mut model_pose, mut model_visibility) = model
+        .expect("local camera has a character model")
+        .into_inner();
+    // Turn only the visual child; the execution body's AABB stays world-aligned.
+    model_pose.rotation = Quat::from_rotation_y(yaw_pitch(gaze.0).x);
+    model_visibility.set_if_neq(if orbit_offset.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
 
     let camera_origin = pose.translation + camera.translation;
     let forward = camera.forward();

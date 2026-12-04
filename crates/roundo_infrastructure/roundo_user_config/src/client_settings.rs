@@ -1,7 +1,10 @@
-//! Serializable client controls, camera, world, and input-binding settings.
+//! Serializable client controls, camera, character, world, and input-binding settings.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 pub const MIN_MOUSE_SENSITIVITY: f32 = 0.0005;
 pub const MAX_MOUSE_SENSITIVITY: f32 = 0.01;
@@ -25,6 +28,7 @@ pub const DEFAULT_GEOMETRY_LOD_PIXEL_ERROR: f32 = 1.0;
 pub struct ClientSettingsConfig {
     pub controls: ClientControlSettingsConfig,
     pub camera: ClientCameraSettingsConfig,
+    pub character: ClientCharacterSettingsConfig,
     pub world: ClientWorldSettingsConfig,
     pub ui: ClientUiConfig,
     /// Client-owned resource identities, independent of editable display names.
@@ -73,6 +77,24 @@ impl ClientSettingsConfig {
             self.world.geometry_lod_pixel_error = DEFAULT_GEOMETRY_LOD_PIXEL_ERROR;
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCharacterSettingsConfig {
+    /// Path to a GLB with a default scene, relative to the bundled assets directory.
+    pub model: PathBuf,
+    pub animations: ClientCharacterAnimationConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientCharacterAnimationConfig {
+    pub idle: String,
+    pub run: String,
+    pub jump_start: String,
+    pub airborne: String,
+    pub land: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

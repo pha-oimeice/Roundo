@@ -1,5 +1,6 @@
 use super::super::local_game::{
-    LocalControl, LocalLogin, LocalScreen, LocalTerrain, install_save_terrain, start_local_player,
+    LocalControl, LocalLogin, LocalScreen, LocalSpawnError, install_save_terrain,
+    start_local_player,
 };
 use super::{
     LauncherFont, LauncherRoot, SIDEBAR,
@@ -652,7 +653,7 @@ fn show_loading_view(
         Children [
             @launcher_label_with_font(font.clone(), title, 18.0)
             --
-            @launcher_label_with_font(font.clone(), "Generating terrain…", 16.0)
+            @launcher_label_with_font(font.clone(), "Loading terrain and player model…", 16.0)
             LocalLoadingStatus
             --
             @FeathersButton { @caption: bsn! { @caption("Back to Launcher") } }
@@ -680,7 +681,7 @@ pub(super) fn return_to_launcher(_: On<Activate>, mut next: ResMut<NextState<Loc
 
 fn dismiss_loading_view_when_ready(
     control: Res<LocalControl>,
-    terrain: Res<LocalTerrain>,
+    spawn_error: Option<Res<LocalSpawnError>>,
     loading: Option<Single<Entity, With<LocalLoadingView>>>,
     status: Option<Single<&mut Text, With<LocalLoadingStatus>>>,
     parents: Query<&ChildOf>,
@@ -689,11 +690,10 @@ fn dismiss_loading_view_when_ready(
 ) {
     let Some(loading) = loading else { return };
     if *control == LocalControl::Loading {
-        if terrain.is_changed()
-            && terrain.spawn_blocked
-            && let Some(mut status) = status
+        if let (Some(error), Some(mut status)) = (spawn_error, status)
+            && status.0 != error.0
         {
-            status.0 = "Terrain blocks the player spawn position.".into();
+            status.0.clone_from(&error.0);
         }
         return;
     }

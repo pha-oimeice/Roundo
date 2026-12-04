@@ -51,8 +51,8 @@ pub use plugin::{
     CommittedFactoryMotion, CreatureLifeSet, CreatureMotionPlugin, CreatureMotionSet,
     ExecutedFactoryMotion, FactoryMotionExecutions, FactoryMotionLifecycle, FactoryMotionReceipts,
     FactoryMotionRoute, FactoryMotionRouteValidator, FactoryMotionRouteValidatorInstallError,
-    FactoryMotionRoutes, commit_creature_motion, committed_factory_motion, executed_factory_motion,
-    install_factory_motion_route_validator, is_live_factory_motion_route,
+    FactoryMotionRoutes, GroundJumped, commit_creature_motion, committed_factory_motion,
+    executed_factory_motion, install_factory_motion_route_validator, is_live_factory_motion_route,
 };
 pub use prototypes::{
     TestExecutionBodyPrototype, TestIntentBodyPrototype, TestLifePrototype, TestRecordBodyPrototype,

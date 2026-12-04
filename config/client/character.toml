@@ -1,0 +1,8 @@
+model = "models/character/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
+
+[animations]
+idle = "Idle_Loop"
+run = "Jog_Fwd_Loop"
+jump_start = "Jump_Start"
+airborne = "Jump_Loop"
+land = "Jump_Land"

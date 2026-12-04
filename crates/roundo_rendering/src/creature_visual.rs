@@ -1,4 +1,4 @@
-//! Projects opted-in local Creature bodies into debug render objects.
+//! Projects the local Creature's debug sight and focus into render objects.
 use crate::{
     RenderMaterial, RenderMesh, RenderObject, RenderObjectId, RenderObjectSync, RenderObjects,
     RenderTransform, issue_render_object, remove_render_object, update_render_object_transform,
@@ -6,15 +6,13 @@ use crate::{
 };
 use bevy::prelude::{
     App, Component, Entity, IntoScheduleConfigs, Plugin, PostUpdate, Quat, Query, Ray3d, ResMut,
-    Resource, Transform, Vec3,
+    Resource, Vec3,
 };
 use bevy::transform::TransformSystems;
-use roundo_creature::AabbDimensions;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct LocalCreatureDebugVisual {
-    pub show_body: bool,
     pub sight: Option<CreatureSightVisual>,
     pub focus: Option<CreatureSightVisual>,
 }
@@ -41,7 +39,6 @@ impl Plugin for CreatureVisualPlugin {
 
 #[derive(Clone, Copy)]
 struct CreatureVisual {
-    body: RenderObjectId,
     sight: SightObjects,
     focus: SightObjects,
 }
@@ -115,33 +112,15 @@ struct CreatureVisualRegistry {
 fn sync_creature_visuals(
     mut registry: ResMut<CreatureVisualRegistry>,
     mut render_objects: ResMut<RenderObjects>,
-    creatures: Query<(
-        Entity,
-        &LocalCreatureDebugVisual,
-        &Transform,
-        &AabbDimensions,
-    )>,
+    creatures: Query<(Entity, &LocalCreatureDebugVisual)>,
 ) {
     let mut observed = HashSet::new();
-    for (entity, marker, transform, aabb) in &creatures {
+    for (entity, marker) in &creatures {
         observed.insert(entity);
-        // Movement size and world-axis alignment come from the same geometry
-        // as the solver; neither gaze nor the locomotion frame rotates the box.
-        let center = aabb.center_at(transform.translation);
-        let body_transform = RenderTransform::from_parts(center, Quat::IDENTITY, aabb.size());
-        let visual = *registry.objects.entry(entity).or_insert_with(|| {
-            let body_material = RenderMaterial::unlit([1.0, 0.55, 0.05, 1.0]);
-            CreatureVisual {
-                body: issue_render_object(
-                    &mut render_objects,
-                    RenderObject::new(
-                        RenderMesh::cuboid(Vec3::ONE),
-                        body_material.clone(),
-                        body_transform,
-                    )
-                    .with_name("Creature Debug Body")
-                    .with_visibility(marker.show_body),
-                ),
+        let visual = *registry
+            .objects
+            .entry(entity)
+            .or_insert_with(|| CreatureVisual {
                 sight: SightObjects::issue(
                     &mut render_objects,
                     "Creature Debug Gaze",
@@ -150,12 +129,9 @@ fn sync_creature_visuals(
                 focus: SightObjects::issue(
                     &mut render_objects,
                     "Player Debug Focus",
-                    body_material,
+                    RenderMaterial::unlit([1.0, 0.55, 0.05, 1.0]),
                 ),
-            }
-        });
-        update_render_object_transform(&mut render_objects, visual.body, body_transform);
-        update_render_object_visibility(&mut render_objects, visual.body, marker.show_body);
+            });
         visual.sight.sync(&mut render_objects, marker.sight);
         visual.focus.sync(&mut render_objects, marker.focus);
     }
@@ -169,7 +145,6 @@ fn sync_creature_visuals(
         .collect::<Vec<_>>();
     for entity in removed {
         if let Some(visual) = registry.objects.remove(&entity) {
-            remove_render_object(&mut render_objects, visual.body);
             visual.sight.remove(&mut render_objects);
             visual.focus.remove(&mut render_objects);
         }

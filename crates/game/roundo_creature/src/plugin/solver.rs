@@ -296,6 +296,9 @@ pub(super) fn solve_creatures(
                 },
             );
         }
+        if jumped {
+            commands.trigger(GroundJumped { entity });
+        }
     }
 }
 

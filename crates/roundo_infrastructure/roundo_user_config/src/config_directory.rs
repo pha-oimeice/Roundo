@@ -3,15 +3,15 @@
 
 use crate::config_document::{ConfigDocument, ReadConfig};
 use crate::{
-    ClientCameraSettingsConfig, ClientConfig, ClientControlSettingsConfig,
-    ClientInputBindingConfig, ClientInputCategoryConfig, ClientInputSlotConfig,
-    ClientOptionCategory, ClientSettingsConfig, ClientUiConfig, ClientWorldSettingsConfig,
-    CommonConfig, GameplayConfig, ItemIdentityConfig, ServerConfig,
+    ClientCameraSettingsConfig, ClientCharacterSettingsConfig, ClientConfig,
+    ClientControlSettingsConfig, ClientInputBindingConfig, ClientInputCategoryConfig,
+    ClientInputSlotConfig, ClientOptionCategory, ClientSettingsConfig, ClientUiConfig,
+    ClientWorldSettingsConfig, CommonConfig, GameplayConfig, ItemIdentityConfig, ServerConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Component, PathBuf},
 };
 
 /// The `config` directory containing `client`, `server`, and `common` categories.
@@ -95,6 +95,7 @@ impl ReadConfig for GameplayConfig {}
 impl ReadConfig for ItemIdentityConfig {}
 impl ReadConfig for ClientControlSettingsConfig {}
 impl ReadConfig for ClientCameraSettingsConfig {}
+impl ReadConfig for ClientCharacterSettingsConfig {}
 impl ReadConfig for ClientWorldSettingsConfig {}
 impl ReadConfig for ClientUiConfig {}
 
@@ -116,6 +117,13 @@ impl ConfigDirectory {
         let process: ProcessConfig = self.read("client/process.toml")?;
         let controls = self.read("client/controls.toml")?;
         let camera = self.read("client/camera.toml")?;
+        let character: ClientCharacterSettingsConfig = self.read("client/character.toml")?;
+        let model = &character.model;
+        if model.extension().is_none_or(|extension| extension != "glb")
+            || model.components().any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err("client/character.toml: model must be an asset-relative .glb path".into());
+        }
         let world = self.read("client/world.toml")?;
         let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;
         let ui_settings = ui.read()?;
@@ -127,6 +135,7 @@ impl ConfigDirectory {
         let mut settings = ClientSettingsConfig {
             controls,
             camera,
+            character,
             world,
             ui: ui_settings,
             input_slots: input.input_slots,

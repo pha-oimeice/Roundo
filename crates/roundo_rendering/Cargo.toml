@@ -5,4 +5,3 @@ edition.workspace = true
 
 [dependencies]
 bevy.workspace = true
-roundo_creature.workspace = true

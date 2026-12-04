@@ -1,5 +1,6 @@
 use avian3d::prelude::PhysicsPlugins;
 use bevy::{
+    app::AnimationSystems,
     camera::CameraUpdateSystems,
     input::InputSystems,
     math::Affine3A,
@@ -40,10 +41,17 @@ use super::{
     },
 };
 
+mod animation;
 mod debug_bodies;
+mod model;
 mod view;
+use animation::{
+    CharacterAnimationMotion, bind_character_animation, on_ground_jump, play_character_motion,
+    sample_character_motion,
+};
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
+use model::{CharacterModelAssets, LocalCharacterModel, load_character_model};
 pub(super) use view::LocalView;
 use view::{sample_orbit, sync_view};
 
@@ -78,9 +86,11 @@ pub(super) enum LocalLogin {
 const LOCAL_ROOT_UUID: Uuid = Uuid::nil();
 const LOCAL_ROOT_NAME: &str = "root";
 
+#[derive(Resource)]
+pub(super) struct LocalSpawnError(pub(super) String);
+
 #[derive(Resource, Default)]
-pub(super) struct LocalTerrain {
-    pub(super) spawn_blocked: bool,
+struct LocalTerrain {
     root: Option<Entity>,
     interest: Option<TerrainInterest>,
     motion_sweep: Option<PhysicsDemandRegion>,
@@ -118,6 +128,7 @@ impl Plugin for LocalGamePlugin {
             ))
             .add_observer(retire_debug_bodies_with_player)
             .add_input_context::<LocalCharacter>()
+            .add_systems(Startup, load_character_model)
             .add_systems(OnEnter(LocalScreen::Game), start_local_terrain)
             .add_systems(
                 OnExit(LocalScreen::Game),
@@ -158,6 +169,9 @@ impl Plugin for LocalGamePlugin {
                         .chain()
                         .after(StaticChunkBarrierSync)
                         .before(CreatureMotionSet::Commit),
+                    sample_character_motion
+                        .after(CreatureMotionSet::Commit)
+                        .run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
                 )
                     .run_if(in_state(LocalScreen::Game)),
             )
@@ -168,9 +182,12 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 PostUpdate,
-                sync_view
-                    .after(CameraUpdateSystems)
-                    .before(TransformSystems::Propagate),
+                (
+                    sync_view
+                        .after(CameraUpdateSystems)
+                        .before(TransformSystems::Propagate),
+                    play_character_motion.before(AnimationSystems),
+                ),
             );
     }
 }
@@ -332,13 +349,15 @@ fn activate_local_execution_body(
     registry: Res<PlayerRegistry>,
     owned: Query<&DebugJoinBodies>,
     instances: LifeInstances,
-    mut terrain: ResMut<LocalTerrain>,
+    terrain: Res<LocalTerrain>,
     demands: LocalPhysicsDemands,
     roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut debug: Single<&mut Camera, With<DebugCamera>>,
+    spawn_error: Option<Res<LocalSpawnError>>,
+    mut model: CharacterModelAssets,
 ) {
-    if *control != LocalControl::Loading || terrain.spawn_blocked {
+    if *control != LocalControl::Loading || spawn_error.is_some() {
         return;
     }
     let interest = terrain.interest.as_ref().expect("loading local terrain");
@@ -374,10 +393,21 @@ fn activate_local_execution_body(
         .voxel_box_clear(interest.demand, minimum, maximum)
         .expect("spawn lies inside the loaded physics demand")
     {
-        terrain.spawn_blocked = true;
         error!("Local terrain blocks the configured spawn position {position}");
+        commands.insert_resource(LocalSpawnError(
+            "Terrain blocks the player spawn position.".into(),
+        ));
         return;
     }
+    let (scene, animation) = match model.prepare() {
+        Ok(Some(ready)) => ready,
+        Ok(None) => return,
+        Err(message) => {
+            error!("{message}");
+            commands.insert_resource(LocalSpawnError(message));
+            return;
+        }
+    };
 
     let owner = registry
         .player_entity(player.id)
@@ -386,15 +416,29 @@ fn activate_local_execution_body(
     let character = instances
         .resolve_body(bodies.execution)
         .expect("local player's live execution body");
-    commands.entity(character).insert((
-        Name::new("Local Character"),
-        LocalCharacter,
-        LocalIntent::default(),
-        LocalCreatureDebugVisual::default(),
-        ContextActivity::<LocalCharacter>::INACTIVE,
-        prototype.materialize_runtime(position, EnvironmentSample::default()),
-    ));
+    commands
+        .entity(character)
+        .insert((
+            Name::new("Local Character"),
+            LocalCharacter,
+            LocalIntent::default(),
+            LocalCreatureDebugVisual::default(),
+            CharacterAnimationMotion::default(),
+            ContextActivity::<LocalCharacter>::INACTIVE,
+            prototype.materialize_runtime(position, EnvironmentSample::default()),
+        ))
+        .observe(on_ground_jump);
     spawn_character_actions(&mut commands, character);
+    commands
+        .spawn((
+            Name::new("Local Character Model"),
+            LocalCharacterModel,
+            scene,
+            animation,
+            Visibility::Hidden,
+            ChildOf(character),
+        ))
+        .observe(bind_character_animation);
     commands.spawn((
         Name::new("Local Player View"),
         LocalView::default(),
@@ -589,8 +633,8 @@ fn stop_local_game(
         .expect("live local terrain demand");
     let root = terrain.root.take().expect("installed save terrain");
     commands.entity(root).despawn();
+    commands.remove_resource::<LocalSpawnError>();
     terrain.motion_sweep = None;
-    terrain.spawn_blocked = false;
     terrain.ready_for_motion = false;
     *control = LocalControl::Loading;
     set_cursor(&mut cursor.into_inner(), false);
