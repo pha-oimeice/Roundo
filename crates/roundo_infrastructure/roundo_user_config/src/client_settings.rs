@@ -83,12 +83,21 @@ impl ClientSettingsConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientCharacterSettingsConfig {
-    /// Path to a GLB with a default scene, relative to the bundled assets directory.
-    pub model: PathBuf,
+    /// Registration ID used when a local session starts.
+    pub default_model: String,
+    pub models: BTreeMap<String, ClientAvatarModelConfig>,
     pub joints: BTreeMap<String, String>,
     pub joint_sets: BTreeMap<String, Vec<String>>,
     pub animations: ClientCharacterAnimationConfig,
     pub head_look: ClientHeadLookConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAvatarModelConfig {
+    pub name: String,
+    /// GLB path relative to the bundled assets directory.
+    pub path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

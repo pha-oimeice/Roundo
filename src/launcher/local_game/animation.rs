@@ -18,6 +18,7 @@ use pose::{PoseBlend, PoseGraph};
 
 use super::{
     LocalCharacter,
+    model::AvatarModelSelection,
     view::{LocalView, head_look_bounds, look_angles, look_response},
 };
 use crate::launcher::config_store::ClientConfigStore;
@@ -143,42 +144,47 @@ struct HeadLookState {
 pub(super) fn bind_character_animation(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
+    mut selection: ResMut<AvatarModelSelection>,
     models: Query<(&ChildOf, &CharacterAnimationGraph)>,
     children: Query<&Children>,
     players: Query<(), With<AnimationPlayer>>,
     targets: Query<(&AnimationTargetId, &AnimatedBy)>,
 ) {
-    let (body, animation) = models
-        .get(ready.entity)
-        .expect("local model has an animation graph");
-    let mut descendants = children
-        .iter_descendants(ready.entity)
-        .filter(|entity| players.contains(*entity));
-    let player = descendants
-        .next()
-        .filter(|_| descendants.next().is_none())
-        .expect("validated character scene has one animation player");
-    let mut heads = children.iter_descendants(ready.entity).filter(|&entity| {
-        targets
-            .get(entity)
-            .is_ok_and(|(&target, owner)| target == animation.0.head && owner.0 == player)
-    });
-    let head = heads
-        .next()
-        .filter(|_| heads.next().is_none())
-        .expect("validated character scene has one head joint");
-    commands.entity(player).insert((
-        AnimationGraphHandle(animation.0.handle.clone()),
-        CharacterAnimationPlayback {
-            character: body.parent(),
-            model: ready.entity,
-            head,
-            graph: Arc::clone(&animation.0),
-            current: None,
-            blend: PoseBlend::default(),
-            look: HeadLookState::default(),
-        },
-    ));
+    let binding = (|| -> Result<(), String> {
+        let (body, animation) = models
+            .get(ready.entity)
+            .map_err(|_| "The avatar instance lacks its body or animation graph.")?;
+        let mut descendants = children
+            .iter_descendants(ready.entity)
+            .filter(|entity| players.contains(*entity));
+        let player = descendants
+            .next()
+            .filter(|_| descendants.next().is_none())
+            .ok_or("The avatar instance must have exactly one animation player.")?;
+        let mut heads = children.iter_descendants(ready.entity).filter(|&entity| {
+            targets
+                .get(entity)
+                .is_ok_and(|(&target, owner)| target == animation.0.head && owner.0 == player)
+        });
+        let head = heads
+            .next()
+            .filter(|_| heads.next().is_none())
+            .ok_or("The avatar instance must have exactly one bound head joint.")?;
+        commands.entity(player).insert((
+            AnimationGraphHandle(animation.0.handle.clone()),
+            CharacterAnimationPlayback {
+                character: body.parent(),
+                model: ready.entity,
+                head,
+                graph: Arc::clone(&animation.0),
+                current: None,
+                blend: PoseBlend::default(),
+                look: HeadLookState::default(),
+            },
+        ));
+        Ok(())
+    })();
+    selection.finish(ready.entity, binding, &mut commands);
 }
 
 pub(super) fn play_character_motion(

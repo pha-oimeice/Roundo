@@ -86,6 +86,37 @@ impl InputConfig {
     }
 }
 
+fn validate_character(character: &ClientCharacterSettingsConfig) -> Result<(), String> {
+    if !character.models.contains_key(&character.default_model) {
+        return Err(format!(
+            "client/character.toml: default_model `{}` is not registered",
+            character.default_model
+        ));
+    }
+    for (id, model) in &character.models {
+        if id.trim().is_empty() || id.trim() != id || model.name.trim().is_empty() {
+            return Err(format!(
+                "client/character.toml: models.{id} requires a nonblank ID and display name"
+            ));
+        }
+        if model
+            .path
+            .extension()
+            .is_none_or(|extension| extension != "glb")
+            || model
+                .path
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err(format!(
+                "client/character.toml: models.{id}.path must be an asset-relative .glb path"
+            ));
+        }
+    }
+    character.animations.validate()?;
+    character.head_look.validate()
+}
+
 // Reader-owned declarations. No current field is deprecated; a future reader
 // must opt in by overriding DEPRECATED_FIELDS while still consuming that field.
 impl ReadConfig for ProcessConfig {}
@@ -118,16 +149,7 @@ impl ConfigDirectory {
         let controls = self.read("client/controls.toml")?;
         let camera = self.read("client/camera.toml")?;
         let character: ClientCharacterSettingsConfig = self.read("client/character.toml")?;
-        let model = &character.model;
-        if model.extension().is_none_or(|extension| extension != "glb")
-            || model
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
-        {
-            return Err("client/character.toml: model must be an asset-relative .glb path".into());
-        }
-        character.animations.validate()?;
-        character.head_look.validate()?;
+        validate_character(&character)?;
         let world = self.read("client/world.toml")?;
         let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;
         let ui_settings = ui.read()?;

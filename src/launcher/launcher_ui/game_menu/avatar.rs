@@ -1,32 +1,45 @@
-use bevy::{prelude::*, scene::Scene};
-use roundo_controller::ControllableIntentBodies;
-use roundo_creature::IntentBodyId;
+use bevy::{prelude::*, scene::Scene, ui_widgets::Activate};
+use roundo_infrastructure::user_config::ClientCharacterSettingsConfig;
 
-use super::{GameMenu, body_panel_scene, body_row_scene};
+use super::{GameMenu, body_panel_scene};
 use crate::launcher::{
-    launcher_ui::LauncherFont,
-    local_game::{LocalControl, LocalPlayer},
+    config_store::ClientConfigStore,
+    launcher_ui::{category, highlight::Highlight, launcher_label_with_font, panel_heading_scene},
+    local_game::{AvatarModelSelection, LocalControl},
 };
-
-#[derive(Clone, Component, Default)]
-pub(super) struct AvatarRows;
 
 #[derive(Clone, Component, Default)]
 pub(super) struct AvatarPage;
 
-#[derive(Default)]
-pub(super) struct AvatarRowsCache {
-    container: Option<Entity>,
-    entries: Vec<(IntentBodyId, Entity, String)>,
-}
+#[derive(Clone, Component)]
+pub(super) struct AvatarModelButton(String);
 
-pub(super) fn page_scene(font: Handle<Font>, player_name: String) -> impl Scene {
+#[derive(Clone, Component, Default)]
+pub(super) struct AvatarModelStatus;
+
+pub(super) fn page_scene(
+    font: Handle<Font>,
+    player_name: String,
+    character: &ClientCharacterSettingsConfig,
+) -> impl Scene + use<> {
+    let entries = character
+        .models
+        .iter()
+        .map(|(id, model)| entry_scene(font.clone(), id.clone(), model.name.clone()))
+        .collect::<Vec<_>>();
     let panel = body_panel_scene(
-        font,
+        font.clone(),
         player_name,
         bsn_list! {
-            AvatarRows
             Node { flex_direction: FlexDirection::Column, row_gap: px(6), flex_shrink: 0.0 }
+            Children [
+                @panel_heading_scene(font.clone(), "Avatar Models")
+                --
+                @launcher_label_with_font(font, "", 15.0)
+                AvatarModelStatus
+                --
+                {entries}
+            ]
         },
     );
     bsn! {
@@ -35,46 +48,72 @@ pub(super) fn page_scene(font: Handle<Font>, player_name: String) -> impl Scene 
     }
 }
 
-pub(super) fn sync_intent_bodies(
+fn entry_scene(font: Handle<Font>, id: String, name: String) -> impl Scene {
+    let button = AvatarModelButton(id);
+    bsn! {
+        @category::entry_scene(font, name)
+        button
+        on(select_model)
+    }
+}
+
+fn select_model(
+    event: On<Activate>,
     control: Res<LocalControl>,
-    player: Res<LocalPlayer>,
-    access: ControllableIntentBodies,
     menu: Single<&GameMenu>,
-    avatar: Single<Entity, With<AvatarPage>>,
-    rows: Single<Entity, With<AvatarRows>>,
-    bodies: Query<(&IntentBodyId, Option<&Name>)>,
-    font: Res<LauncherFont>,
-    mut cache: Local<AvatarRowsCache>,
+    page: Single<Entity, With<AvatarPage>>,
+    buttons: Query<&AvatarModelButton>,
+    config: Res<ClientConfigStore>,
+    server: Res<AssetServer>,
+    mut selection: ResMut<AvatarModelSelection>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::GameMenu
-        || !menu.open_page.is_some_and(|open| open.page == *avatar)
+    if *control != LocalControl::GameMenu || !menu.open_page.is_some_and(|open| open.page == *page)
     {
         return;
     }
+    let AvatarModelButton(id) = buttons.get(event.entity).expect("avatar model button");
+    if let Err(message) =
+        selection.request(id, &config.settings().character, &server, &mut commands)
+    {
+        error!("{message}");
+        selection.error = Some(message);
+    }
+}
 
-    let mut entries: Vec<_> = access
-        .for_player(player.id)
-        .map(|body| {
-            let (&id, name) = bodies.get(body).expect("authorized intent body");
-            let label = match name {
-                Some(name) => name.as_str().to_owned(),
-                None => format!("Intent Body #{}", id.0),
-            };
-            (id, body, label)
-        })
-        .collect();
-    entries.sort_unstable_by_key(|(id, body, _)| (*id, *body));
-    if cache.container == Some(*rows) && cache.entries == entries {
+pub(super) fn sync_models(
+    control: Res<LocalControl>,
+    menu: Single<&GameMenu>,
+    page: Single<Entity, With<AvatarPage>>,
+    config: Res<ClientConfigStore>,
+    selection: Res<AvatarModelSelection>,
+    mut buttons: Query<(&AvatarModelButton, &mut Highlight)>,
+    mut status: Single<&mut Text, With<AvatarModelStatus>>,
+) {
+    if *control != LocalControl::GameMenu || !menu.open_page.is_some_and(|open| open.page == *page)
+    {
         return;
     }
-
-    commands.entity(*rows).despawn_related::<Children>();
-    for (_, _, label) in &entries {
-        commands
-            .spawn_scene(body_row_scene(font.0.clone(), label.clone()))
-            .insert(ChildOf(*rows));
+    let models = &config.settings().character.models;
+    let active = selection
+        .active
+        .as_ref()
+        .expect("open Avatar page has an active model");
+    let mut message = format!("Current: {}", models[&active.id].name);
+    if let Some(pending) = &selection.pending {
+        message.push_str(&format!("\nLoading {}…", models[&pending.id].name));
     }
-    cache.container = Some(*rows);
-    cache.entries = entries;
+    if let Some(error) = &selection.error {
+        message.push('\n');
+        message.push_str(error);
+    }
+    if status.0 != message {
+        status.0 = message;
+    }
+    for (button, mut highlight) in &mut buttons {
+        let selected = active.id == button.0;
+        if highlight.selected != selected {
+            highlight.selected = selected;
+        }
+    }
 }

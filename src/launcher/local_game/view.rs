@@ -298,7 +298,9 @@ pub(super) fn sync_view(
     spatial: SpatialQuery,
     sensors: Query<(), With<Sensor>>,
 ) {
-    let Some(view) = view else { return };
+    let (Some(view), Some(model)) = (view, model) else {
+        return;
+    };
     let (mut view, parent, output, projection, mut camera) = view.into_inner();
     let Projection::Perspective(projection) = projection else {
         panic!("local camera must use perspective projection");
@@ -357,9 +359,7 @@ pub(super) fn sync_view(
     camera.translation = orbit_offset.unwrap_or(eye);
     camera.rotation = orbit_camera.map_or(gaze.0, |(rotation, _)| rotation);
 
-    let mut model_visibility = model
-        .expect("local camera has a character model")
-        .into_inner();
+    let mut model_visibility = model.into_inner();
     model_visibility.set_if_neq(if orbit_offset.is_some() {
         Visibility::Inherited
     } else {

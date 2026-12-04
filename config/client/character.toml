@@ -1,4 +1,12 @@
-model = "models/character/UAL/Mannequin_F_UAL1.glb"
+default_model = "ual"
+
+[models.ual]
+name = "UAL"
+path = "models/character/UAL/UAL1_Standard.glb"
+
+[models.tzs]
+name = "TZS"
+path = "models/character/TZS/TZS_UAL.glb"
 
 [animations]
 idle = "Idle_Loop"
@@ -9,7 +17,7 @@ land = "land"
 transition_seconds = 0.12
 
 [animations.actions.walk]
-# The torso follows the gait, but only the legs are reserved by walking.
+# The original clip animates the whole rig; walking reserves only the legs.
 clip = "Walk_Loop"
 joint_set = "legs"
 looping = true

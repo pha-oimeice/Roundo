@@ -7,7 +7,10 @@ use bevy::{
 };
 use roundo_player::{Player, PlayerRegistry};
 
-use super::super::local_game::{LocalControl, LocalPlayer, LocalScreen};
+use super::super::{
+    config_store::ClientConfigStore,
+    local_game::{LocalControl, LocalPlayer, LocalScreen},
+};
 use super::{
     BACKGROUND, LauncherFont, MenuEmojiFont, SIDEBAR, content_header_divider_scene,
     cursor_motion::CursorMotion,
@@ -34,7 +37,7 @@ impl Plugin for GameMenuPlugin {
                 (
                     back_from_game_menu,
                     sync_game_menu,
-                    avatar::sync_intent_bodies,
+                    avatar::sync_models,
                     life::sync_lives,
                     owned_bodies::sync_owned_bodies,
                 )
@@ -69,6 +72,7 @@ fn spawn_game_menu(
     font: Res<LauncherFont>,
     emoji_font: Res<MenuEmojiFont>,
     manual_library: Res<manual::ManualLibrary>,
+    config: Res<ClientConfigStore>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
     players: Query<&Player>,
@@ -122,7 +126,7 @@ fn spawn_game_menu(
                 ]
                 --
                 #AvatarPage
-                @avatar::page_scene(font.clone(), player_name)
+                @avatar::page_scene(font.clone(), player_name, &config.settings().character)
                 --
                 #LifePage
                 @life::page_scene(font.clone())
@@ -148,7 +152,11 @@ fn body_panel_scene(
     title: impl Into<String>,
     contents: impl SceneList,
 ) -> impl Scene {
-    page_panel_scene(font, title, bsn_list! { @launcher_scroll_area_scene(contents) })
+    page_panel_scene(
+        font,
+        title,
+        bsn_list! { @launcher_scroll_area_scene(contents) },
+    )
 }
 
 fn page_panel_scene(

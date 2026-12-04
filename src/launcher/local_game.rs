@@ -29,7 +29,7 @@ use roundo_local_coordinate::{
     WorldInteractionBudgetError, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
 use roundo_player::{PlayerRegistry, spawn_player};
-use roundo_rendering::{DebugCamera, LocalCreatureDebugVisual, SkeletonDebug};
+use roundo_rendering::{DebugCamera, LocalCreatureDebugVisual};
 use uuid::Uuid;
 
 use super::{
@@ -45,12 +45,13 @@ mod debug_bodies;
 mod model;
 mod view;
 use animation::{
-    CharacterAnimationMotion, apply_character_look, bind_character_animation, on_ground_jump,
-    play_character_motion, sample_character_motion,
+    CharacterAnimationMotion, apply_character_look, on_ground_jump, play_character_motion,
+    sample_character_motion,
 };
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
-use model::{CharacterModelAssets, LocalCharacterModel, load_character_model};
+pub(super) use model::AvatarModelSelection;
+use model::{CharacterModelAssets, begin_avatar_session, prepare_avatar_switch};
 pub(super) use view::LocalView;
 use view::{project_intent, sample_orbit, sync_view};
 
@@ -127,8 +128,10 @@ impl Plugin for LocalGamePlugin {
             ))
             .add_observer(retire_debug_bodies_with_player)
             .add_input_context::<LocalCharacter>()
-            .add_systems(Startup, load_character_model)
-            .add_systems(OnEnter(LocalScreen::Game), start_local_terrain)
+            .add_systems(
+                OnEnter(LocalScreen::Game),
+                (start_local_terrain, begin_avatar_session),
+            )
             .add_systems(
                 OnExit(LocalScreen::Game),
                 (stop_local_player, stop_local_game),
@@ -155,7 +158,12 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 Update,
-                (follow_terrain, activate_local_execution_body)
+                (
+                    follow_terrain,
+                    activate_local_execution_body,
+                    finish_local_activation,
+                    prepare_avatar_switch,
+                )
                     .chain()
                     .before(LocalCoordinateServerSet::Prepare)
                     .run_if(in_state(LocalScreen::Game)),
@@ -347,7 +355,7 @@ fn follow_terrain(
 
 fn activate_local_execution_body(
     mut commands: Commands,
-    mut control: ResMut<LocalControl>,
+    control: Res<LocalControl>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
     owned: Query<&DebugJoinBodies>,
@@ -355,12 +363,11 @@ fn activate_local_execution_body(
     terrain: Res<LocalTerrain>,
     demands: LocalPhysicsDemands,
     roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    mut debug: Single<&mut Camera, With<DebugCamera>>,
     spawn_error: Option<Res<LocalSpawnError>>,
-    mut model: CharacterModelAssets,
+    mut avatars: ResMut<AvatarModelSelection>,
+    mut assets: CharacterModelAssets,
 ) {
-    if *control != LocalControl::Loading || spawn_error.is_some() {
+    if *control != LocalControl::Loading || spawn_error.is_some() || avatars.active.is_some() {
         return;
     }
     let interest = terrain.interest.as_ref().expect("loading local terrain");
@@ -402,7 +409,7 @@ fn activate_local_execution_body(
         ));
         return;
     }
-    let (scene, animation) = match model.prepare() {
+    let model = match assets.prepare(&avatars) {
         Ok(Some(ready)) => ready,
         Ok(None) => return,
         Err(message) => {
@@ -433,24 +440,33 @@ fn activate_local_execution_body(
         ))
         .observe(on_ground_jump);
     spawn_character_actions(&mut commands, character);
-    commands
-        .spawn((
-            Name::new("Local Character Model"),
-            LocalCharacterModel,
-            scene,
-            animation,
-            SkeletonDebug::default(),
-            Visibility::Hidden,
-            ChildOf(character),
-        ))
-        .observe(bind_character_animation);
+    avatars.stage(&mut commands, character, Transform::IDENTITY, model);
     commands.spawn((
         Name::new("Local Player View"),
         LocalView::default(),
         Camera3d::default(),
-        IsDefaultUiCamera,
+        Camera {
+            is_active: false,
+            ..Default::default()
+        },
         ChildOf(character),
     ));
+}
+
+fn finish_local_activation(
+    mut commands: Commands,
+    mut control: ResMut<LocalControl>,
+    avatars: Res<AvatarModelSelection>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut debug: Single<&mut Camera, With<DebugCamera>>,
+    mut view: Single<(Entity, &mut Camera), (With<LocalView>, Without<DebugCamera>)>,
+) {
+    if *control != LocalControl::Loading || avatars.active.is_none() {
+        return;
+    }
+    let (entity, camera) = &mut *view;
+    camera.is_active = true;
+    commands.entity(*entity).insert(IsDefaultUiCamera);
     debug.is_active = false;
     *control = if window.focused {
         LocalControl::Playing
@@ -609,6 +625,7 @@ fn stop_local_game(
     let root = terrain.root.take().expect("installed save terrain");
     commands.entity(root).despawn();
     commands.remove_resource::<LocalSpawnError>();
+    commands.remove_resource::<AvatarModelSelection>();
     terrain.motion_sweep = None;
     terrain.ready_for_motion = false;
     *control = LocalControl::Loading;
