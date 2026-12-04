@@ -14,8 +14,7 @@ use roundo_contracts::PlayerId;
 use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
     AabbDimensions, ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, EnvironmentSample,
-    GazeAction, GazeOrientation, GroundLocomotion, KinematicVelocity, MovementAction,
-    TestExecutionBodyPrototype,
+    GroundLocomotion, KinematicVelocity, LocalMovementView, TestExecutionBodyPrototype,
 };
 use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
@@ -30,7 +29,7 @@ use roundo_local_coordinate::{
     WorldInteractionBudgetError, WorldInteractionPlugin, WorldInteractionRuntimeBudgets,
 };
 use roundo_player::{PlayerRegistry, spawn_player};
-use roundo_rendering::{DebugCamera, LocalCreatureDebugVisual};
+use roundo_rendering::{DebugCamera, LocalCreatureDebugVisual, SkeletonDebug};
 use uuid::Uuid;
 
 use super::{
@@ -46,14 +45,14 @@ mod debug_bodies;
 mod model;
 mod view;
 use animation::{
-    CharacterAnimationMotion, bind_character_animation, on_ground_jump, play_character_motion,
-    sample_character_motion,
+    CharacterAnimationMotion, apply_character_look, bind_character_animation, on_ground_jump,
+    play_character_motion, sample_character_motion,
 };
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
 use model::{CharacterModelAssets, LocalCharacterModel, load_character_model};
 pub(super) use view::LocalView;
-use view::{sample_orbit, sync_view};
+use view::{project_intent, sample_orbit, sync_view};
 
 pub(super) struct LocalGamePlugin;
 
@@ -187,6 +186,10 @@ impl Plugin for LocalGamePlugin {
                         .after(CameraUpdateSystems)
                         .before(TransformSystems::Propagate),
                     play_character_motion.before(AnimationSystems),
+                    apply_character_look
+                        .after(AnimationSystems)
+                        .after(sync_view)
+                        .before(TransformSystems::Propagate),
                 ),
             );
     }
@@ -422,6 +425,7 @@ fn activate_local_execution_body(
             Name::new("Local Character"),
             LocalCharacter,
             LocalIntent::default(),
+            LocalMovementView::default(),
             LocalCreatureDebugVisual::default(),
             CharacterAnimationMotion::default(),
             ContextActivity::<LocalCharacter>::INACTIVE,
@@ -435,6 +439,7 @@ fn activate_local_execution_body(
             LocalCharacterModel,
             scene,
             animation,
+            SkeletonDebug::default(),
             Visibility::Hidden,
             ChildOf(character),
         ))
@@ -584,36 +589,6 @@ fn verify_motion_coverage(mut terrain: ResMut<LocalTerrain>, demands: LocalPhysi
         error!("Local motion lost static terrain collision coverage");
     }
     terrain.ready_for_motion = covered;
-}
-
-fn project_intent(
-    terrain: Res<LocalTerrain>,
-    config: Res<ClientConfigStore>,
-    view: Option<Single<&LocalView>>,
-    character: Option<
-        Single<
-            (
-                &GazeOrientation,
-                &mut LocalIntent,
-                &mut MovementAction,
-                &mut GazeAction,
-            ),
-            With<LocalCharacter>,
-        >,
-    >,
-) {
-    let Some(character) = character else { return };
-    let (gaze, mut intent, mut movement, mut look) = character.into_inner();
-    if !terrain.ready_for_motion {
-        return;
-    }
-    let axis = intent.take_movement();
-    *movement = MovementAction::new(axis.to_array()).expect("validated local movement axis");
-    let delta =
-        -std::mem::take(&mut intent.pending_look) * config.settings().controls.mouse_sensitivity;
-    *look = view
-        .expect("active local character has a camera")
-        .project_gaze(gaze.0, delta, axis);
 }
 
 fn stop_local_game(

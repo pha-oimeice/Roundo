@@ -1,6 +1,7 @@
 //! World-aligned AABB motion solving and local physical input validation.
 
 use super::*;
+use crate::LocalMovementView;
 
 /// The same derived shape is used by Avian physics, sweeps and support probes.
 /// Runs even for blocked/duplicate motion ticks: gating cannot leave a rotated
@@ -37,7 +38,7 @@ pub(super) fn solve_creatures(
             &mut Transform,
             &mut BodyOrientation,
             &mut GazeOrientation,
-            Option<&MovementAction>,
+            (Option<&MovementAction>, Option<&LocalMovementView>),
             Option<(&mut GazeAction, &GazeControl)>,
             Option<&EnvironmentSample>,
             &mut LocomotionState,
@@ -71,7 +72,7 @@ pub(super) fn solve_creatures(
         mut transform,
         mut body,
         mut gaze,
-        movement,
+        (movement, movement_view),
         mut gaze_intent,
         environment,
         mut state,
@@ -186,11 +187,16 @@ pub(super) fn solve_creatures(
         velocity.0 += support_force * dt_seconds;
         let mut jumped = false;
         if let (Some(normal), Some((settings, _))) = (grounded_support, ground_ability) {
+            let movement_rotation = if execution_context.is_none() && policy.is_none() {
+                movement_view.and_then(|view| view.0).unwrap_or(gaze.0)
+            } else {
+                gaze.0
+            };
             apply_ground_control(
                 &mut velocity.0,
                 input,
                 *settings,
-                gaze.0,
+                movement_rotation,
                 body.0,
                 normal,
                 dt_seconds,

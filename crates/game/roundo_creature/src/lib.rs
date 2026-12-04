@@ -30,7 +30,7 @@ pub enum CreatureMotionError {
 
 pub use viewpoint::CreatureViewpoint;
 
-pub use actions::{GazeAction, MovementAction};
+pub use actions::{GazeAction, LocalMovementView, MovementAction};
 pub use attributes::{
     AabbDimensions, BodyOrientation, ContactTolerance, GazeControl, GazeOrientation,
     GroundHorizontalMovement, GroundJump, GroundLocomotion, KinematicMass, KinematicVelocity,

@@ -3,6 +3,7 @@
 mod creature_visual;
 mod debug_camera;
 mod render_object;
+mod skeleton_debug;
 
 pub use creature_visual::{CreatureSightVisual, CreatureVisualPlugin, LocalCreatureDebugVisual};
 pub use debug_camera::{DebugCamera, DebugCameraPlugin};
@@ -14,14 +15,21 @@ pub use render_object::{
     update_render_object_transform, update_render_object_visibility,
 };
 
+pub use skeleton_debug::SkeletonDebug;
+
 use bevy::prelude::{App, Plugin};
 
-/// Installs object rendering, Creature debug visuals, and the debug camera.
+/// Installs object rendering, Creature and skeleton debug visuals, and the debug camera.
 pub struct RoundoRenderingPlugin;
 
 // Individual plugins retain ownership of their extraction and update systems.
 impl Plugin for RoundoRenderingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((RenderObjectPlugin, CreatureVisualPlugin, DebugCameraPlugin));
+        app.add_plugins((
+            RenderObjectPlugin,
+            CreatureVisualPlugin,
+            DebugCameraPlugin,
+            skeleton_debug::SkeletonDebugPlugin,
+        ));
     }
 }

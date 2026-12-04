@@ -1,4 +1,4 @@
-model = "models/character/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb"
+model = "models/character/UAL/Mannequin_F_UAL1.glb"
 
 [animations]
 idle = "Idle_Loop"
@@ -6,3 +6,14 @@ run = "Jog_Fwd_Loop"
 jump_start = "Jump_Start"
 airborne = "Jump_Loop"
 land = "Jump_Land"
+
+[head_look]
+head_bone = "Head"
+head_forward = [0.0, 0.0, 1.0]
+follow_fraction = 0.75
+yaw_limit_degrees = 60.0
+rear_yaw_hysteresis_degrees = 30.0
+look_up_limit_degrees = 45.0
+look_down_limit_degrees = 45.0
+head_follow_seconds = 0.045
+body_follow_seconds = 0.12

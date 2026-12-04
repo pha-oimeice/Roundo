@@ -120,10 +120,13 @@ impl ConfigDirectory {
         let character: ClientCharacterSettingsConfig = self.read("client/character.toml")?;
         let model = &character.model;
         if model.extension().is_none_or(|extension| extension != "glb")
-            || model.components().any(|part| !matches!(part, Component::Normal(_)))
+            || model
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
         {
             return Err("client/character.toml: model must be an asset-relative .glb path".into());
         }
+        character.head_look.validate()?;
         let world = self.read("client/world.toml")?;
         let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;
         let ui_settings = ui.read()?;

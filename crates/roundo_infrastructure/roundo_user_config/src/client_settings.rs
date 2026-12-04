@@ -85,6 +85,62 @@ pub struct ClientCharacterSettingsConfig {
     /// Path to a GLB with a default scene, relative to the bundled assets directory.
     pub model: PathBuf,
     pub animations: ClientCharacterAnimationConfig,
+    pub head_look: ClientHeadLookConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientHeadLookConfig {
+    pub head_bone: String,
+    /// Facing direction in the configured bone's local coordinates.
+    pub head_forward: [f32; 3],
+    pub follow_fraction: f32,
+    pub yaw_limit_degrees: f32,
+    /// Half-width of the third-person keep-side zone centered directly behind the torso.
+    pub rear_yaw_hysteresis_degrees: f32,
+    pub look_up_limit_degrees: f32,
+    pub look_down_limit_degrees: f32,
+    /// Exponential response times for the visual head offset and model yaw.
+    pub head_follow_seconds: f32,
+    pub body_follow_seconds: f32,
+}
+
+impl ClientHeadLookConfig {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let invalid = |field, rule| Err(format!("client/character.toml: head_look.{field} {rule}"));
+        if self.head_bone.trim().is_empty() {
+            return invalid("head_bone", "must name a bone");
+        }
+        let length_squared: f32 = self.head_forward.iter().map(|v| v * v).sum();
+        if !length_squared.is_finite() || length_squared < f32::MIN_POSITIVE {
+            return invalid("head_forward", "must be a finite, nonzero direction");
+        }
+        if !(0.0..=1.0).contains(&self.follow_fraction) {
+            return invalid("follow_fraction", "must be between 0 and 1");
+        }
+        for (field, value) in [
+            ("yaw_limit_degrees", self.yaw_limit_degrees),
+            (
+                "rear_yaw_hysteresis_degrees",
+                self.rear_yaw_hysteresis_degrees,
+            ),
+            ("look_up_limit_degrees", self.look_up_limit_degrees),
+            ("look_down_limit_degrees", self.look_down_limit_degrees),
+        ] {
+            if !(0.0..90.0).contains(&value) {
+                return invalid(field, "must be at least 0 and less than 90 degrees");
+            }
+        }
+        for (field, value) in [
+            ("head_follow_seconds", self.head_follow_seconds),
+            ("body_follow_seconds", self.body_follow_seconds),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return invalid(field, "must be finite and positive");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

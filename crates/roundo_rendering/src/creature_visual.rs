@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct LocalCreatureDebugVisual {
+    pub enabled: bool,
     pub sight: Option<CreatureSightVisual>,
     pub focus: Option<CreatureSightVisual>,
 }
@@ -116,6 +117,9 @@ fn sync_creature_visuals(
 ) {
     let mut observed = HashSet::new();
     for (entity, marker) in &creatures {
+        if !marker.enabled {
+            continue;
+        }
         observed.insert(entity);
         let visual = *registry
             .objects
@@ -136,7 +140,7 @@ fn sync_creature_visuals(
         visual.focus.sync(&mut render_objects, marker.focus);
     }
 
-    // Render objects outliving their source entity are removed in the same update.
+    // Remove objects in the same update when disabled or when their source is gone.
     let removed = registry
         .objects
         .keys()

@@ -3,6 +3,7 @@ use bevy::{
     prelude::*,
     ui::widget::TextShadow,
 };
+use roundo_rendering::{LocalCreatureDebugVisual, SkeletonDebug};
 
 use super::super::{local_game::LocalScreen, local_input::LocalCharacter};
 use super::{LauncherFont, launcher_label_with_font, show_node};
@@ -41,14 +42,32 @@ fn spawn_debug_overlay(mut commands: Commands, font: Res<LauncherFont>) {
 
 fn update_debug_overlay(
     diagnostics: Res<DiagnosticsStore>,
-    character: Option<Single<&Transform, With<LocalCharacter>>>,
+    character: Option<
+        Single<(Entity, &Transform, &mut LocalCreatureDebugVisual), With<LocalCharacter>>,
+    >,
     overlay: Single<(&DebugOverlay, &mut Node, &mut Visibility, &mut Text)>,
+    mut skeletons: Query<(&ChildOf, &mut SkeletonDebug)>,
 ) {
     let (overlay, mut node, mut visibility, mut text) = overlay.into_inner();
-    let character = character.filter(|_| overlay.enabled);
-    show_node(&mut node, &mut visibility, character.is_some());
+    show_node(
+        &mut node,
+        &mut visibility,
+        overlay.enabled && character.is_some(),
+    );
     let Some(character) = character else { return };
-    let Vec3 { x, y, z } = character.translation;
+    let (entity, pose, mut visual) = character.into_inner();
+    if visual.enabled != overlay.enabled {
+        visual.enabled = overlay.enabled;
+    }
+    for (owner, mut skeleton) in &mut skeletons {
+        if owner.parent() == entity && skeleton.enabled != overlay.enabled {
+            skeleton.enabled = overlay.enabled;
+        }
+    }
+    if !overlay.enabled {
+        return;
+    }
+    let Vec3 { x, y, z } = pose.translation;
     let fps = diagnostics
         .get(&FrameTimeDiagnosticsPlugin::FPS)
         .and_then(|sample| sample.smoothed());

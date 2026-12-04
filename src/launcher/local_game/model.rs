@@ -73,7 +73,7 @@ impl CharacterModelAssets<'_> {
                 let graph = CharacterAnimationGraph::build(
                     model,
                     world,
-                    &self.config.settings().character.animations,
+                    &self.config.settings().character,
                     &self.clips,
                     &mut self.graphs,
                 )
