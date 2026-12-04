@@ -3,7 +3,7 @@ use bevy::{
     prelude::*,
     ui::widget::TextShadow,
 };
-use roundo_rendering::{LocalCreatureDebugVisual, SkeletonDebug};
+use roundo_rendering::{ColliderDebug, LocalCreatureDebugVisual, SkeletonDebug};
 
 use super::super::{local_game::LocalScreen, local_input::LocalCharacter};
 use super::{LauncherFont, launcher_label_with_font, show_node};
@@ -14,6 +14,7 @@ impl Plugin for GameDebugPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .add_systems(OnEnter(LocalScreen::Game), spawn_debug_overlay)
+            .add_systems(OnExit(LocalScreen::Game), hide_collider_debug)
             .add_systems(
                 Update,
                 update_debug_overlay.run_if(in_state(LocalScreen::Game)),
@@ -40,8 +41,13 @@ fn spawn_debug_overlay(mut commands: Commands, font: Res<LauncherFont>) {
         .insert(DespawnOnExit(LocalScreen::Game));
 }
 
+fn hide_collider_debug(mut colliders: ResMut<ColliderDebug>) {
+    colliders.enabled = false;
+}
+
 fn update_debug_overlay(
     diagnostics: Res<DiagnosticsStore>,
+    mut colliders: ResMut<ColliderDebug>,
     character: Option<
         Single<(Entity, &Transform, &mut LocalCreatureDebugVisual), With<LocalCharacter>>,
     >,
@@ -49,6 +55,9 @@ fn update_debug_overlay(
     mut skeletons: Query<(&ChildOf, &mut SkeletonDebug)>,
 ) {
     let (overlay, mut node, mut visibility, mut text) = overlay.into_inner();
+    if colliders.enabled != overlay.enabled {
+        colliders.enabled = overlay.enabled;
+    }
     show_node(
         &mut node,
         &mut visibility,
