@@ -18,6 +18,12 @@ pub(super) struct PoseGraph {
     action_ids: BTreeMap<String, usize>,
     actions: Vec<SkeletalAction>,
     partitions: Vec<PosePartition>,
+    ground_axes: [usize; 2], // right, forward (the x and y of the ground direction)
+}
+
+pub(super) struct PoseSelection {
+    actions: BTreeSet<usize>,
+    ground_direction: Vec2,
 }
 
 struct SkeletalAction {
@@ -145,7 +151,8 @@ impl PoseGraph {
         }
         let mut assigned = HashSet::new();
         for (role, action, looping) in [
-            ("run", &config.animations.run, true),
+            ("forward", &config.animations.forward, true),
+            ("right", &config.animations.right, true),
             ("jump_start", &config.animations.jump_start, false),
             ("airborne", &config.animations.airborne, true),
             ("land", &config.animations.land, false),
@@ -163,6 +170,16 @@ impl PoseGraph {
                     "animations.{role}: action `{action}` must have looping = {looping}."
                 ));
             }
+        }
+
+        let ground_axes = [
+            action_ids[&config.animations.right],
+            action_ids[&config.animations.forward],
+        ];
+        if actions[ground_axes[0]].joints != actions[ground_axes[1]].joints {
+            return Err(
+                "animations.forward and animations.right must reserve the same joints.".into(),
+            );
         }
 
         let idle_clip = named_clip(model, clips, "animations.idle", &config.animations.idle)?;
@@ -252,16 +269,30 @@ impl PoseGraph {
             action_ids,
             actions,
             partitions,
+            ground_axes,
         })
     }
 
     pub(super) fn select(
         &self,
         locomotion: Option<&str>,
+        ground_direction: Vec2,
         additional: &BTreeSet<String>,
-    ) -> Result<BTreeSet<usize>, String> {
-        let mut selected = BTreeSet::new();
+    ) -> Result<PoseSelection, String> {
+        let mut actions = BTreeSet::new();
         let mut claimed = BTreeMap::new();
+        if ground_direction != Vec2::ZERO {
+            if locomotion.is_some() {
+                return Err(
+                    "Ground movement cannot be combined with another locomotion pose.".into(),
+                );
+            }
+            actions.extend(self.ground_axes);
+            // The two axes blend as one locomotion pose and reserve the same joints.
+            for joint in &self.actions[self.ground_axes[0]].joints {
+                claimed.insert(joint, "ground movement");
+            }
+        }
         for name in locomotion
             .into_iter()
             .chain(additional.iter().map(String::as_str))
@@ -270,7 +301,12 @@ impl PoseGraph {
                 .action_ids
                 .get(name)
                 .ok_or_else(|| format!("Unknown skeletal action `{name}`."))?;
-            if !selected.insert(id) {
+            if self.ground_axes.contains(&id) {
+                return Err(format!(
+                    "Skeletal action `{name}` is reserved for ground movement."
+                ));
+            }
+            if !actions.insert(id) {
                 return Err(format!("Skeletal action `{name}` was selected twice."));
             }
             for joint in &self.actions[id].joints {
@@ -281,7 +317,10 @@ impl PoseGraph {
                 }
             }
         }
-        Ok(selected)
+        Ok(PoseSelection {
+            actions,
+            ground_direction,
+        })
     }
 
     pub(super) fn is_finished(&self, player: &AnimationPlayer, name: &str) -> bool {
@@ -293,13 +332,20 @@ impl PoseGraph {
             .is_finished()
     }
 
-    pub(super) fn set_reversed(&self, player: &mut AnimationPlayer, name: &str, reversed: bool) {
-        for &node in &self.actions[self.action_ids[name]].nodes {
-            let active = player
-                .animation_mut(node)
-                .expect("selected action is playing");
-            if active.is_playback_reversed() != reversed {
-                active.set_speed(-active.speed());
+    fn sample_ground(&self, player: &mut AnimationPlayer, phase: f32, direction: Vec2) {
+        for (id, axis) in self.ground_axes.into_iter().zip(direction.to_array()) {
+            let action = &self.actions[id];
+            let phase = if axis < 0.0 {
+                // Time reversal swaps the stance halves; shift back to align the support leg.
+                (0.5 - phase).rem_euclid(1.0)
+            } else {
+                phase
+            };
+            for &node in &action.nodes {
+                player
+                    .animation_mut(node)
+                    .expect("ground axes are active together")
+                    .set_seek_time(phase * action.duration);
             }
         }
     }
@@ -430,6 +476,8 @@ pub(super) struct PoseBlend {
     weights: Vec<f32>,
     start: Vec<f32>,
     elapsed: f32,
+    ground_phase: f32,
+    ground_direction: Vec2,
 }
 
 impl PoseBlend {
@@ -437,10 +485,20 @@ impl PoseBlend {
         &mut self,
         graph: &PoseGraph,
         player: &mut AnimationPlayer,
-        selected: BTreeSet<usize>,
+        selection: PoseSelection,
         delta: f32,
         seconds: f32,
     ) {
+        let PoseSelection {
+            actions: selected,
+            ground_direction,
+        } = selection;
+        let mut ground_weights = ground_direction.abs();
+        if ground_weights != Vec2::ZERO {
+            // Both projections contribute to a single pose with a total weight of one.
+            ground_weights /= ground_weights.element_sum();
+            self.ground_direction = ground_direction;
+        }
         if self.weights.is_empty() {
             self.weights.resize(graph.actions.len(), 0.0);
             self.start.resize(graph.actions.len(), 0.0);
@@ -450,7 +508,9 @@ impl PoseBlend {
             for &id in selected.difference(&self.selected) {
                 let action = &graph.actions[id];
                 for &node in &action.nodes {
-                    if action.looping {
+                    if graph.ground_axes.contains(&id) {
+                        player.play(node).pause();
+                    } else if action.looping {
                         player.play(node).repeat();
                     } else {
                         player.start(node);
@@ -465,12 +525,30 @@ impl PoseBlend {
         for (id, action) in graph.actions.iter().enumerate() {
             let from = self.start[id];
             let selected = self.selected.contains(&id);
-            self.weights[id] = from + (f32::from(selected) - from) * progress;
+            let goal = match id {
+                id if id == graph.ground_axes[0] => ground_weights.x,
+                id if id == graph.ground_axes[1] => ground_weights.y,
+                _ => f32::from(selected),
+            };
+            self.weights[id] = if progress == 1.0 {
+                goal
+            } else {
+                from + (goal - from) * progress
+            };
             if !selected && progress == 1.0 {
                 for &node in &action.nodes {
                     player.stop(node);
                 }
             }
+        }
+        let [right, forward] = graph.ground_axes;
+        if self.selected.contains(&forward) || self.weights[right] + self.weights[forward] > 0.0 {
+            // One shared clock: changing direction changes weights, not cadence.
+            self.ground_phase =
+                (self.ground_phase + delta / graph.actions[forward].duration).rem_euclid(1.0);
+            graph.sample_ground(player, self.ground_phase, self.ground_direction);
+        } else {
+            self.ground_phase = 0.0;
         }
         graph.apply_weights(player, &self.weights);
     }

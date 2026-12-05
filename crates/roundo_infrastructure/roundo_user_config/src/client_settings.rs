@@ -159,7 +159,8 @@ impl ClientHeadLookConfig {
 #[serde(deny_unknown_fields)]
 pub struct ClientCharacterAnimationConfig {
     pub idle: String,
-    pub run: String,
+    pub forward: String,
+    pub right: String,
     pub jump_start: String,
     pub airborne: String,
     pub land: String,

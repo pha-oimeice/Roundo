@@ -20,6 +20,8 @@ pub struct ColliderDebug {
     pub enabled: bool,
     /// Uniform visual scale around each collider's bounds center. Must be finite and at least 1.
     pub visual_scale: f32,
+    /// Fill transparency in 0..=1; outlines remain opaque.
+    pub fill_transparency: f32,
 }
 
 impl Default for ColliderDebug {
@@ -27,6 +29,7 @@ impl Default for ColliderDebug {
         Self {
             enabled: false,
             visual_scale: 1.001,
+            fill_transparency: 0.8,
         }
     }
 }
@@ -69,13 +72,14 @@ struct ColliderMaterials {
     stationary: Handle<StandardMaterial>,
     kinematic: Handle<StandardMaterial>,
     dynamic: Handle<StandardMaterial>,
+    opacity: f32,
 }
 
 impl ColliderMaterials {
-    fn new(materials: &mut Assets<StandardMaterial>) -> Self {
+    fn new(materials: &mut Assets<StandardMaterial>, opacity: f32) -> Self {
         let mut fill = |body| {
             materials.add(StandardMaterial {
-                base_color: body_color(body).with_alpha(0.5),
+                base_color: body_color(body).with_alpha(opacity),
                 alpha_mode: AlphaMode::Blend,
                 unlit: true,
                 cull_mode: None,
@@ -88,7 +92,22 @@ impl ColliderMaterials {
             stationary: fill(RigidBody::Static),
             kinematic: fill(RigidBody::Kinematic),
             dynamic: fill(RigidBody::Dynamic),
+            opacity,
         }
+    }
+
+    fn sync_opacity(&mut self, materials: &mut Assets<StandardMaterial>, opacity: f32) {
+        if self.opacity == opacity {
+            return;
+        }
+        for handle in [&self.stationary, &self.kinematic, &self.dynamic] {
+            materials
+                .get_mut(handle)
+                .expect("cached collider debug material")
+                .base_color
+                .set_alpha(opacity);
+        }
+        self.opacity = opacity;
     }
 
     fn for_body(&self, body: RigidBody) -> Handle<StandardMaterial> {
@@ -151,12 +170,18 @@ fn sync_collider_debug(
         scale.is_finite() && scale >= 1.0,
         "collider debug visual scale must be finite and at least 1"
     );
+    assert!(
+        (0.0..=1.0).contains(&debug.fill_transparency),
+        "collider debug fill transparency must be in 0..=1"
+    );
+    let opacity = 1.0 - debug.fill_transparency;
 
     let ColliderDebugCache {
         entries,
         materials: palette,
     } = &mut *cache;
-    let palette = palette.get_or_insert_with(|| ColliderMaterials::new(&mut materials));
+    let palette = palette.get_or_insert_with(|| ColliderMaterials::new(&mut materials, opacity));
+    palette.sync_opacity(&mut materials, opacity);
     entries.retain(|&entity, entry| {
         let live = colliders.contains(entity);
         if !live && let Some(visual) = &entry.visual {

@@ -4,21 +4,27 @@ default_model = "ual"
 name = "UAL"
 path = "models/character/UAL/UAL1_Standard.glb"
 
-[models.tzs]
-name = "TZS"
-path = "models/character/TZS/TZS_UAL.glb"
+[models.ual_female]
+name = "UAL (Female)"
+path = "models/character/UAL/Mannequin_F_UAL1.glb"
 
 [animations]
 idle = "Idle_Loop"
-run = "walk"
+forward = "walk_forward"
+right = "walk_right"
 jump_start = "takeoff"
 airborne = "airborne"
 land = "land"
 transition_seconds = 0.12
 
-[animations.actions.walk]
+[animations.actions.walk_forward]
 # The original clip animates the whole rig; walking reserves only the legs.
 clip = "Walk_Loop"
+joint_set = "legs"
+looping = true
+
+[animations.actions.walk_right]
+clip = "Walk_Right_Loop"
 joint_set = "legs"
 looping = true
 

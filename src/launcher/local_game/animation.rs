@@ -5,11 +5,10 @@ use bevy::{
     world_serialization::{WorldAsset, WorldInstanceReady},
 };
 use roundo_creature::{
-    BodyOrientation, GazeOrientation, GroundJumped, KinematicVelocity, LocalMovementView,
-    LocomotionState,
+    BodyOrientation, GazeOrientation, GroundJumped, KinematicVelocity, LocomotionState,
 };
 use roundo_infrastructure::user_config::{
-    ClientCharacterAnimationConfig, ClientCharacterSettingsConfig,
+    ClientCharacterAnimationConfig, ClientCharacterSettingsConfig, ClientHeadLookConfig,
 };
 use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, sync::Arc};
 
@@ -25,8 +24,7 @@ use crate::launcher::config_store::ClientConfigStore;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum MotionPose {
-    Idle,
-    Run,
+    Grounded,
     JumpStart,
     #[default]
     Airborne,
@@ -36,18 +34,28 @@ enum MotionPose {
 #[derive(Component, Default)]
 pub(super) struct CharacterAnimationMotion {
     pose: MotionPose,
-    moving: bool,
-    walking_backward: bool,
+    plane_velocity: Vec2,
+    world_to_body: Quat,
     pub(super) additional_actions: BTreeSet<String>,
 }
 
 impl CharacterAnimationMotion {
-    fn ground_pose(&self) -> MotionPose {
-        if self.moving {
-            MotionPose::Run
-        } else {
-            MotionPose::Idle
+    fn ground_direction(&self, facing: Quat) -> Vec2 {
+        if self.plane_velocity.length_squared() <= f32::EPSILON {
+            return Vec2::ZERO;
         }
+        let to_body = self.world_to_body * facing;
+        let turn_right = |axis: Vec2| Vec2::new(-axis.y, axis.x);
+        let forward = (to_body * Vec3::NEG_Z).xz();
+        let forward = if forward.length_squared() > f32::EPSILON {
+            forward.normalize()
+        } else {
+            // If the torso faces along the plane normal, use its right axis instead.
+            -turn_right((to_body * Vec3::X).xz().normalize())
+        };
+        let right = turn_right(forward);
+        let direction = self.plane_velocity.normalize();
+        Vec2::new(direction.dot(right), direction.dot(forward))
     }
 }
 
@@ -66,22 +74,16 @@ pub(super) fn sample_character_motion(
             &LocomotionState,
             &KinematicVelocity,
             &BodyOrientation,
-            &GazeOrientation,
-            &LocalMovementView,
             &mut CharacterAnimationMotion,
         ),
         With<LocalCharacter>,
     >,
 ) {
-    for (locomotion, velocity, orientation, gaze, movement_view, mut motion) in &mut characters {
-        let to_body = orientation.0.inverse();
-        let body_velocity = to_body * velocity.0;
-        let horizontal_velocity = body_velocity.xz();
-        // BodyOrientation supplies the locomotion plane, not the camera-relative heading.
-        let view_forward = movement_view.0.unwrap_or(gaze.0) * Vec3::NEG_Z;
-        let forward = (to_body * view_forward).xz().normalize_or_zero();
-        motion.moving = horizontal_velocity.length_squared() > f32::EPSILON;
-        motion.walking_backward = horizontal_velocity.dot(forward) < -f32::EPSILON.sqrt();
+    for (locomotion, velocity, orientation, mut motion) in &mut characters {
+        // The solver supplies the velocity and locomotion plane; torso yaw is visual only.
+        motion.world_to_body = orientation.0.inverse();
+        let body_velocity = motion.world_to_body * velocity.0;
+        motion.plane_velocity = body_velocity.xz();
         motion.pose = match (*locomotion, motion.pose) {
             (LocomotionState::Floating, MotionPose::JumpStart) if body_velocity.y > 0.0 => {
                 MotionPose::JumpStart
@@ -91,7 +93,7 @@ pub(super) fn sample_character_motion(
                 LocomotionState::Grounded,
                 MotionPose::Airborne | MotionPose::JumpStart | MotionPose::Land,
             ) => MotionPose::Land,
-            (LocomotionState::Grounded, _) => motion.ground_pose(),
+            (LocomotionState::Grounded, _) => MotionPose::Grounded,
         };
     }
 }
@@ -114,8 +116,7 @@ impl CharacterAnimationGraph {
 impl MotionPose {
     fn action(self, config: &ClientCharacterAnimationConfig) -> Option<&str> {
         match self {
-            Self::Idle => None,
-            Self::Run => Some(&config.run),
+            Self::Grounded => None,
             Self::JumpStart => Some(&config.jump_start),
             Self::Airborne => Some(&config.airborne),
             Self::Land => Some(&config.land),
@@ -138,7 +139,42 @@ pub(super) struct CharacterAnimationPlayback {
 struct HeadLookState {
     facing: Option<Quat>,
     offset: Vec2,
+    orbit: bool,
     uncorrected_head: Option<Quat>,
+}
+
+impl HeadLookState {
+    fn sample(
+        &mut self,
+        gaze: Quat,
+        orbit_torso: Option<Quat>,
+        settings: &ClientHeadLookConfig,
+        delta: f32,
+    ) -> Quat {
+        let (lower, upper) = head_look_bounds(settings);
+        let gaze_forward = gaze * Vec3::NEG_Z;
+        let (facing, offset) = if let Some(torso) = orbit_torso {
+            // The fixed input step already scaled and bounded the orbit gaze.
+            let offset = look_angles(torso.inverse() * gaze_forward).clamp(lower, upper);
+            (torso, offset)
+        } else {
+            let goal = Quat::from_rotation_y(look_angles(gaze_forward).x);
+            let body_response = look_response(delta, settings.body_follow_seconds);
+            let facing = self.facing.map_or(goal, |previous| {
+                previous.slerp(goal, body_response).normalize()
+            });
+            let offset = look_angles(facing.inverse() * gaze_forward) * settings.follow_fraction;
+            let head_response = look_response(delta, settings.head_follow_seconds);
+            (
+                facing,
+                self.offset.lerp(offset.clamp(lower, upper), head_response),
+            )
+        };
+        self.facing = Some(facing);
+        self.offset = offset;
+        self.orbit = orbit_torso.is_some();
+        facing
+    }
 }
 
 pub(super) fn bind_character_animation(
@@ -190,14 +226,18 @@ pub(super) fn bind_character_animation(
 pub(super) fn play_character_motion(
     time: Res<Time>,
     config: Res<ClientConfigStore>,
-    mut characters: Query<&mut CharacterAnimationMotion>,
+    view: Option<Single<(&ChildOf, &LocalView)>>,
+    mut characters: Query<(&mut CharacterAnimationMotion, &GazeOrientation), With<LocalCharacter>>,
     mut players: Query<(&mut AnimationPlayer, &mut CharacterAnimationPlayback)>,
     mut bones: Query<&mut Transform>,
 ) -> bevy::ecs::error::Result {
-    let settings = &config.settings().character.animations;
+    let character_settings = &config.settings().character;
+    let settings = &character_settings.animations;
+    let view = view.map(|view| view.into_inner());
+    let delta = time.delta_secs();
     for (mut player, mut playback) in &mut players {
         let playback = &mut *playback;
-        let mut motion = characters
+        let (mut motion, gaze) = characters
             .get_mut(playback.character)
             .expect("local animation player has a live character");
         let mut pose = motion.pose;
@@ -207,12 +247,27 @@ pub(super) fn play_character_motion(
         {
             pose = match pose {
                 MotionPose::JumpStart => MotionPose::Airborne,
-                MotionPose::Land => motion.ground_pose(),
+                MotionPose::Land => MotionPose::Grounded,
                 _ => pose,
             };
         }
-        let action = pose.action(settings);
-        let selected = playback.graph.select(action, &motion.additional_actions)?;
+        let orbit_torso = view
+            .filter(|(owner, _)| owner.parent() == playback.character)
+            .and_then(|(_, view)| view.orbit_torso());
+        // Blend relative to the same torso heading applied to the model this frame.
+        let facing =
+            playback
+                .look
+                .sample(gaze.0, orbit_torso, &character_settings.head_look, delta);
+        let direction = if pose == MotionPose::Grounded {
+            motion.ground_direction(facing)
+        } else {
+            Vec2::ZERO
+        };
+        let selection =
+            playback
+                .graph
+                .select(pose.action(settings), direction, &motion.additional_actions)?;
         motion.pose = pose;
         if let Some(base) = playback.look.uncorrected_head.take() {
             bones
@@ -223,40 +278,31 @@ pub(super) fn play_character_motion(
         playback.blend.update(
             &playback.graph,
             &mut player,
-            selected,
-            time.delta_secs(),
+            selection,
+            delta,
             settings.transition_seconds,
         );
-        if pose == MotionPose::Run {
-            playback
-                .graph
-                .set_reversed(&mut player, &settings.run, motion.walking_backward);
-        }
         playback.current = Some(pose);
     }
     Ok(())
 }
 
 pub(super) fn apply_character_look(
-    time: Res<Time>,
     config: Res<ClientConfigStore>,
     mut players: Query<(&AnimationPlayer, &mut CharacterAnimationPlayback)>,
-    characters: Query<&GazeOrientation, With<LocalCharacter>>,
-    view: Option<Single<(&ChildOf, &LocalView)>>,
     hierarchy: Query<&ChildOf>,
     mut transforms: ParamSet<(TransformHelper, Query<&mut Transform>)>,
 ) {
     let settings = &config.settings().character.head_look;
-    let body_response = look_response(time.delta_secs(), settings.body_follow_seconds);
-    let head_response = look_response(time.delta_secs(), settings.head_follow_seconds);
     let forward = Vec3::from_array(settings.head_forward).normalize();
     let (lower, upper) = head_look_bounds(settings);
-    let view = view.map(|view| view.into_inner());
 
     for (player, mut playback) in &mut players {
-        let gaze = characters
-            .get(playback.character)
-            .expect("bound character has a logical gaze");
+        let Some(facing) = playback.look.facing else {
+            // A freshly instantiated avatar may not have sampled its look yet.
+            continue;
+        };
+        let offset = playback.look.offset;
         let head_parent = hierarchy
             .get(playback.head)
             .expect("bound head joint has a parent")
@@ -277,30 +323,6 @@ pub(super) fn apply_character_look(
             .get_many_mut([playback.model, playback.head])
             .expect("bound model and head joint have distinct transforms");
 
-        let gaze_forward = gaze.0 * Vec3::NEG_Z;
-        let orbit_torso = view
-            .filter(|(owner, _)| owner.parent() == playback.character)
-            .and_then(|(_, view)| view.orbit_torso());
-        let (facing, offset) = if let Some(torso) = orbit_torso {
-            // The fixed input step already scaled and bounded the orbit gaze.
-            let offset = look_angles(torso.inverse() * gaze_forward).clamp(lower, upper);
-            (torso, offset)
-        } else {
-            let goal_facing = Quat::from_rotation_y(look_angles(gaze_forward).x);
-            let facing = playback.look.facing.map_or(goal_facing, |previous| {
-                previous.slerp(goal_facing, body_response).normalize()
-            });
-            let goal_offset =
-                look_angles(facing.inverse() * gaze_forward) * settings.follow_fraction;
-            let offset = playback
-                .look
-                .offset
-                .lerp(goal_offset.clamp(lower, upper), head_response);
-            (facing, offset)
-        };
-        playback.look.facing = Some(facing);
-        playback.look.offset = offset;
-
         // Change the visual root, without rotating the execution body or its collider.
         let model_parent_world = model_world * model.rotation.inverse();
         model.rotation = (model_parent_world.inverse() * facing).normalize();
@@ -311,7 +333,7 @@ pub(super) fn apply_character_look(
         let idle_weight = player
             .animation(playback.graph.head_idle)
             .map_or(0.0, |idle| idle.weight());
-        let idle_yaw = if orbit_torso.is_some() {
+        let idle_yaw = if playback.look.orbit {
             offset.x
         } else {
             animated.x + offset.x

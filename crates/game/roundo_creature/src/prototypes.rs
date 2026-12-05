@@ -48,7 +48,7 @@ impl Default for TestExecutionBodyPrototype {
         Self {
             mass: 1.0,
             aabb: AabbDimensions::new(Vec3::new(0.4, 0.9, 0.4)).unwrap(),
-            locomotion: GroundLocomotion::new(5.0, 30.0, 40.0, 6.0).unwrap(),
+            locomotion: GroundLocomotion::new(2.0, 40.0, 40.0, 6.0).unwrap(),
             contact_tolerance: 0.01,
         }
     }
