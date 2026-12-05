@@ -137,7 +137,11 @@ fn sync_creature_visuals(
                 ),
             });
         visual.sight.sync(&mut render_objects, marker.sight);
-        visual.focus.sync(&mut render_objects, marker.focus);
+        // The first-person camera and Creature gaze can share the same ray.
+        let distinct_focus = marker
+            .focus
+            .filter(|focus| marker.sight.is_none_or(|sight| sight.ray != focus.ray));
+        visual.focus.sync(&mut render_objects, distinct_focus);
     }
 
     // Remove objects in the same update when disabled or when their source is gone.

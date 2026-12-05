@@ -1,22 +1,24 @@
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId},
+    ecs::system::SystemParam,
     gltf::Gltf,
     prelude::*,
     world_serialization::{WorldAsset, WorldInstanceReady},
 };
 use roundo_creature::{
-    BodyOrientation, GazeOrientation, GroundJumped, KinematicVelocity, LocomotionState,
+    AabbDimensions, BodyOrientation, Crouch, DashStarted, GazeOrientation, GroundJumped,
+    KinematicVelocity, LocomotionState,
 };
 use roundo_infrastructure::user_config::{
     ClientCharacterAnimationConfig, ClientCharacterSettingsConfig, ClientHeadLookConfig,
 };
-use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, sync::Arc};
+use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, sync::Arc, time::Duration};
 
 mod pose;
 use pose::{PoseBlend, PoseGraph};
 
 use super::{
-    LocalCharacter,
+    LocalCharacter, LocalControl,
     model::AvatarModelSelection,
     view::{LocalView, head_look_bounds, look_angles, look_response},
 };
@@ -36,6 +38,7 @@ pub(super) struct CharacterAnimationMotion {
     pose: MotionPose,
     plane_velocity: Vec2,
     world_to_body: Quat,
+    pending_dash: Option<(Dir3, Duration)>,
     pub(super) additional_actions: BTreeSet<String>,
 }
 
@@ -65,6 +68,12 @@ pub(super) fn on_ground_jump(
 ) {
     if let Ok(mut motion) = characters.get_mut(jump.entity) {
         motion.pose = MotionPose::JumpStart;
+    }
+}
+
+pub(super) fn on_dash(dash: On<DashStarted>, mut characters: Query<&mut CharacterAnimationMotion>) {
+    if let Ok(mut motion) = characters.get_mut(dash.entity) {
+        motion.pending_dash = Some((dash.direction, dash.duration));
     }
 }
 
@@ -133,6 +142,74 @@ pub(super) struct CharacterAnimationPlayback {
     current: Option<MotionPose>,
     blend: PoseBlend,
     look: HeadLookState,
+    one_shot: Option<OneShot>,
+    crouched: bool,
+    height_scale: f32,
+}
+
+struct OneShot {
+    node: AnimationNodeIndex,
+    kind: OneShotKind,
+}
+
+enum OneShotKind {
+    Preview { normalized_crouch: bool },
+    Dash { facing: Quat, duration: Duration },
+}
+
+impl CharacterAnimationPlayback {
+    fn start_one_shot(
+        &mut self,
+        player: &mut AnimationPlayer,
+        action: &str,
+        kind: OneShotKind,
+    ) -> Result<(), String> {
+        let duration = match kind {
+            OneShotKind::Preview { .. } => None,
+            OneShotKind::Dash { duration, .. } => Some(duration.as_secs_f32()),
+        };
+        let node = self.graph.play_once(player, action, duration)?;
+        self.one_shot = Some(OneShot { node, kind });
+        self.current = None;
+        self.blend = PoseBlend::default();
+        Ok(())
+    }
+}
+
+#[derive(SystemParam)]
+pub(in crate::launcher) struct AvatarAnimationPreview<'w, 's> {
+    selection: Res<'w, AvatarModelSelection>,
+    config: Res<'w, ClientConfigStore>,
+    players: Query<
+        'w,
+        's,
+        (
+            &'static mut AnimationPlayer,
+            &'static mut CharacterAnimationPlayback,
+        ),
+    >,
+}
+
+impl AvatarAnimationPreview<'_, '_> {
+    pub(in crate::launcher) fn play_once(&mut self, action: &str) -> Result<(), String> {
+        let active = self
+            .selection
+            .active
+            .as_ref()
+            .ok_or("The local avatar is not ready.")?;
+        let (mut player, mut playback) = self
+            .players
+            .get_mut(active.player)
+            .map_err(|_| "The active avatar has no bound animation player.")?;
+        let animations = &self.config.settings().character.animations;
+        let normalized_crouch =
+            action == animations.crouch_idle || action == animations.crouch_move;
+        playback.start_one_shot(
+            &mut player,
+            action,
+            OneShotKind::Preview { normalized_crouch },
+        )
+    }
 }
 
 #[derive(Default)]
@@ -186,7 +263,7 @@ pub(super) fn bind_character_animation(
     players: Query<(), With<AnimationPlayer>>,
     targets: Query<(&AnimationTargetId, &AnimatedBy)>,
 ) {
-    let binding = (|| -> Result<(), String> {
+    let binding = (|| -> Result<Entity, String> {
         let (body, animation) = models
             .get(ready.entity)
             .map_err(|_| "The avatar instance lacks its body or animation graph.")?;
@@ -216,9 +293,12 @@ pub(super) fn bind_character_animation(
                 current: None,
                 blend: PoseBlend::default(),
                 look: HeadLookState::default(),
+                one_shot: None,
+                crouched: false,
+                height_scale: 1.0,
             },
         ));
-        Ok(())
+        Ok(player)
     })();
     selection.finish(ready.entity, binding, &mut commands);
 }
@@ -226,8 +306,17 @@ pub(super) fn bind_character_animation(
 pub(super) fn play_character_motion(
     time: Res<Time>,
     config: Res<ClientConfigStore>,
+    control: Res<LocalControl>,
     view: Option<Single<(&ChildOf, &LocalView)>>,
-    mut characters: Query<(&mut CharacterAnimationMotion, &GazeOrientation), With<LocalCharacter>>,
+    mut characters: Query<
+        (
+            &mut CharacterAnimationMotion,
+            &GazeOrientation,
+            &Crouch,
+            &AabbDimensions,
+        ),
+        With<LocalCharacter>,
+    >,
     mut players: Query<(&mut AnimationPlayer, &mut CharacterAnimationPlayback)>,
     mut bones: Query<&mut Transform>,
 ) -> bevy::ecs::error::Result {
@@ -237,20 +326,10 @@ pub(super) fn play_character_motion(
     let delta = time.delta_secs();
     for (mut player, mut playback) in &mut players {
         let playback = &mut *playback;
-        let (mut motion, gaze) = characters
+        let (mut motion, gaze, crouch, aabb) = characters
             .get_mut(playback.character)
             .expect("local animation player has a live character");
-        let mut pose = motion.pose;
-        if playback.current == Some(pose)
-            && let Some(action) = pose.action(settings)
-            && playback.graph.is_finished(&player, action)
-        {
-            pose = match pose {
-                MotionPose::JumpStart => MotionPose::Airborne,
-                MotionPose::Land => MotionPose::Grounded,
-                _ => pose,
-            };
-        }
+        playback.height_scale = aabb.size().y / crouch.standing.size().y;
         let orbit_torso = view
             .filter(|(owner, _)| owner.parent() == playback.character)
             .and_then(|(_, view)| view.orbit_torso());
@@ -259,28 +338,100 @@ pub(super) fn play_character_motion(
             playback
                 .look
                 .sample(gaze.0, orbit_torso, &character_settings.head_look, delta);
-        let direction = if pose == MotionPose::Grounded {
-            motion.ground_direction(facing)
-        } else {
-            Vec2::ZERO
-        };
-        let selection =
-            playback
-                .graph
-                .select(pose.action(settings), direction, &motion.additional_actions)?;
-        motion.pose = pose;
         if let Some(base) = playback.look.uncorrected_head.take() {
             bones
                 .get_mut(playback.head)
                 .expect("bound head joint has a transform")
                 .rotation = base;
         }
+        if let Some((direction, duration)) = motion.pending_dash.take()
+            && *control == LocalControl::Playing
+        {
+            let facing = Quat::from_rotation_y(look_angles(*direction).x);
+            playback.start_one_shot(
+                &mut player,
+                &settings.dash,
+                OneShotKind::Dash { facing, duration },
+            )?;
+        }
+        if let Some(shot) = &playback.one_shot {
+            let finished = player
+                .animation(shot.node)
+                .expect("one-shot animation is playing")
+                .is_finished();
+            if !finished {
+                match shot.kind {
+                    OneShotKind::Preview { normalized_crouch }
+                        if *control == LocalControl::GameMenu =>
+                    {
+                        if normalized_crouch {
+                            playback.height_scale = character_settings.crouch.height;
+                        }
+                        continue;
+                    }
+                    OneShotKind::Dash { facing, .. } if *control == LocalControl::Playing => {
+                        playback.look.facing = Some(facing);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            player.stop_all();
+            playback.one_shot = None;
+        }
+        if playback.crouched != crouch.active {
+            // Discard the taller pose on entry; it cannot blend under the low ceiling.
+            player.stop_all();
+            playback.blend = PoseBlend::default();
+            playback.current = None;
+            playback.crouched = crouch.active;
+        }
+        let mut pose = motion.pose;
+        let (action, direction) = if crouch.active {
+            // The authored crouch clips are normalized to a one-unit envelope.
+            playback.height_scale = aabb.size().y;
+            pose = match pose {
+                MotionPose::JumpStart => MotionPose::Airborne,
+                MotionPose::Land => MotionPose::Grounded,
+                _ => pose,
+            };
+            let action = if pose == MotionPose::Grounded
+                && motion.plane_velocity.length_squared() > f32::EPSILON
+            {
+                &settings.crouch_move
+            } else {
+                &settings.crouch_idle
+            };
+            (Some(action.as_str()), Vec2::ZERO)
+        } else {
+            if playback.current == Some(pose)
+                && let Some(action) = pose.action(settings)
+                && playback.graph.is_finished(&player, action)
+            {
+                pose = match pose {
+                    MotionPose::JumpStart => MotionPose::Airborne,
+                    MotionPose::Land => MotionPose::Grounded,
+                    _ => pose,
+                };
+            }
+            let direction = if pose == MotionPose::Grounded {
+                motion.ground_direction(facing)
+            } else {
+                Vec2::ZERO
+            };
+            (pose.action(settings), direction)
+        };
+        let selection = playback
+            .graph
+            .select(action, direction, &motion.additional_actions)?;
+        motion.pose = pose;
         playback.blend.update(
             &playback.graph,
             &mut player,
             selection,
             delta,
             settings.transition_seconds,
+            crouch.active && playback.current.is_none(),
         );
         playback.current = Some(pose);
     }
@@ -303,31 +454,45 @@ pub(super) fn apply_character_look(
             continue;
         };
         let offset = playback.look.offset;
-        let head_parent = hierarchy
-            .get(playback.head)
-            .expect("bound head joint has a parent")
-            .parent();
-        let (model_world, head_parent_world) = {
+        let parent = |entity| {
+            hierarchy
+                .get(entity)
+                .expect("bound rig entity has a parent")
+                .parent()
+        };
+        let (body_rotation, head_parent_in_model) = {
             let helpers = transforms.p0();
-            let rotation = |entity| {
+            let world = |entity| {
                 helpers
                     .compute_global_transform(entity)
                     .expect("bound rig has a complete transform hierarchy")
-                    .rotation()
-                    .normalize()
             };
-            (rotation(playback.model), rotation(head_parent))
+            let head_parent_in_model =
+                (playback.one_shot.is_none() && !playback.crouched).then(|| {
+                    world(parent(playback.head))
+                        .reparented_to(&world(playback.model))
+                        .rotation
+                        .normalize()
+                });
+            (
+                world(parent(playback.model)).rotation().normalize(),
+                head_parent_in_model,
+            )
         };
         let mut poses = transforms.p1();
-        let [mut model, mut head] = poses
-            .get_many_mut([playback.model, playback.head])
-            .expect("bound model and head joint have distinct transforms");
+        let mut model = poses
+            .get_mut(playback.model)
+            .expect("bound model transform");
 
-        // Change the visual root, without rotating the execution body or its collider.
-        let model_parent_world = model_world * model.rotation.inverse();
-        model.rotation = (model_parent_world.inverse() * facing).normalize();
-
-        let parent_in_model = (model_world.inverse() * head_parent_world).normalize();
+        // Change the visual root, without rotating or scaling the execution body's collider.
+        model.rotation = (body_rotation.inverse() * facing).normalize();
+        model.scale.y = playback.height_scale;
+        let Some(parent_in_model) = head_parent_in_model else {
+            continue;
+        };
+        let mut head = poses
+            .get_mut(playback.head)
+            .expect("bound head joint transform");
         let animated = look_angles(parent_in_model * head.rotation * forward);
         // Level the head in proportion to its own default-pose contribution.
         let idle_weight = player

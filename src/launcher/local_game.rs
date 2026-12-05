@@ -13,7 +13,7 @@ use bevy_enhanced_input::prelude::*;
 use roundo_contracts::PlayerId;
 use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
-    AabbDimensions, ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, EnvironmentSample,
+    ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, Crouch, Dash, EnvironmentSample,
     GroundLocomotion, KinematicVelocity, LocalMovementView, TestExecutionBodyPrototype,
 };
 use roundo_infrastructure::{
@@ -44,8 +44,9 @@ mod animation;
 mod debug_bodies;
 mod model;
 mod view;
+pub(super) use animation::AvatarAnimationPreview;
 use animation::{
-    CharacterAnimationMotion, apply_character_look, on_ground_jump, play_character_motion,
+    CharacterAnimationMotion, apply_character_look, on_dash, on_ground_jump, play_character_motion,
     sample_character_motion,
 };
 pub(super) use debug_bodies::OwnedConceptBodies;
@@ -53,7 +54,7 @@ use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodie
 pub(super) use model::AvatarModelSelection;
 use model::{CharacterModelAssets, begin_avatar_session, prepare_avatar_switch};
 pub(super) use view::LocalView;
-use view::{project_intent, sample_orbit, sync_view};
+use view::{LocalCameraFraming, project_intent, sample_orbit, sync_view};
 
 pub(super) struct LocalGamePlugin;
 
@@ -356,6 +357,7 @@ fn follow_terrain(
 fn activate_local_execution_body(
     mut commands: Commands,
     control: Res<LocalControl>,
+    config: Res<ClientConfigStore>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
     owned: Query<&DebugJoinBodies>,
@@ -376,6 +378,20 @@ fn activate_local_execution_body(
         .expect("live local terrain transform");
     let position = root.transform_point(spawn_position());
     let prototype = TestExecutionBodyPrototype::default();
+    let crouch_height = config.settings().character.crouch.height;
+    let crouch = match Crouch::new(prototype.aabb, crouch_height) {
+        Ok(crouch) if crouch_height > prototype.contact_tolerance => crouch,
+        _ => {
+            let message = format!(
+                "Crouch height {crouch_height} must be above the contact tolerance {} and below the standing height {}.",
+                prototype.contact_tolerance,
+                prototype.aabb.size().y,
+            );
+            error!("{message}");
+            commands.insert_resource(LocalSpawnError(message));
+            return;
+        }
+    };
     let (minimum, maximum) = local_bounds(
         root.affine().inverse(),
         prototype.aabb.center_at(position),
@@ -426,6 +442,9 @@ fn activate_local_execution_body(
     let character = instances
         .resolve_body(bodies.execution)
         .expect("local player's live execution body");
+    let dash = &config.settings().character.dash;
+    let duration = std::time::Duration::from_secs_f32(dash.duration_seconds);
+    let dash = Dash::new(dash.distance, duration).expect("validated local dash settings");
     commands
         .entity(character)
         .insert((
@@ -435,15 +454,19 @@ fn activate_local_execution_body(
             LocalMovementView::default(),
             LocalCreatureDebugVisual::default(),
             CharacterAnimationMotion::default(),
+            crouch,
+            dash,
             ContextActivity::<LocalCharacter>::INACTIVE,
             prototype.materialize_runtime(position, EnvironmentSample::default()),
         ))
-        .observe(on_ground_jump);
+        .observe(on_ground_jump)
+        .observe(on_dash);
     spawn_character_actions(&mut commands, character);
     avatars.stage(&mut commands, character, Transform::IDENTITY, model);
     commands.spawn((
         Name::new("Local Player View"),
         LocalView::default(),
+        LocalCameraFraming(prototype.aabb),
         Camera3d::default(),
         Camera {
             is_active: false,
@@ -522,9 +545,10 @@ fn check_motion_region(
         Single<
             (
                 &Transform,
-                &AabbDimensions,
+                &Crouch,
                 &KinematicVelocity,
                 &GroundLocomotion,
+                &Dash,
                 &EnvironmentSample,
                 &ContactTolerance,
             ),
@@ -537,7 +561,9 @@ fn check_motion_region(
         *last_budget_error = None;
         return;
     };
-    let (pose, aabb, velocity, locomotion, environment, tolerance) = *character;
+    let (pose, crouch, velocity, locomotion, dash, environment, tolerance) = *character;
+    // Standing clearance and the same tick's motion must both be inside loaded terrain.
+    let aabb = crouch.standing;
     let interest = terrain
         .interest
         .as_ref()
@@ -548,11 +574,10 @@ fn check_motion_region(
         .affine()
         .inverse();
     let center = aabb.center_at(pose.translation);
-    let radius = aabb.half_extents()
-        + Vec3::splat(
-            locomotion.sweep_distance_bound(velocity.0, environment.gravity, time.delta_secs())
-                + tolerance.0,
-        );
+    let sweep = locomotion
+        .sweep_distance_bound(velocity.0, environment.gravity, time.delta_secs())
+        .max(dash.sweep_distance_bound(time.delta()));
+    let radius = aabb.half_extents() + Vec3::splat(sweep + tolerance.0);
     let budgets = demands
         .budgets()
         .expect("local terrain runtime")

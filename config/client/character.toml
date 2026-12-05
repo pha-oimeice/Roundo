@@ -15,6 +15,9 @@ right = "walk_right"
 jump_start = "takeoff"
 airborne = "airborne"
 land = "land"
+dash = "dash"
+crouch_idle = "crouch_idle"
+crouch_move = "crouch_move"
 transition_seconds = 0.12
 
 [animations.actions.walk_forward]
@@ -42,6 +45,28 @@ looping = true
 clip = "Jump_Land"
 joint_set = "full_body"
 looping = false
+
+[animations.actions.dash]
+clip = "Shield_Dash"
+joint_set = "full_body"
+looping = false
+
+[animations.actions.crouch_idle]
+clip = "Crouch_Idle_Normalized"
+joint_set = "full_body"
+looping = true
+
+[animations.actions.crouch_move]
+clip = "Crouch_Fwd_Normalized"
+joint_set = "full_body"
+looping = true
+
+[dash]
+distance = 2.0
+duration_seconds = 0.25
+
+[crouch]
+height = 0.9
 
 [joint_sets]
 legs = [

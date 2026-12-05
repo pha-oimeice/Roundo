@@ -30,6 +30,7 @@ pub(in crate::launcher) struct AvatarModelSelection {
 pub(in crate::launcher) struct ActiveAvatarModel {
     pub(in crate::launcher) id: String,
     entity: Entity,
+    pub(super) player: Entity,
 }
 
 pub(in crate::launcher) struct PendingAvatarModel {
@@ -111,24 +112,28 @@ impl AvatarModelSelection {
     pub(super) fn finish(
         &mut self,
         entity: Entity,
-        binding: Result<(), String>,
+        binding: Result<Entity, String>,
         commands: &mut Commands,
     ) {
         let pending = self.pending.take().expect("ready avatar has a request");
         assert!(matches!(pending.phase, AvatarLoadPhase::Instantiating(model) if model == entity));
-        if let Err(error) = binding {
-            let message = format!("Cannot bind avatar `{}`: {error}", pending.id);
-            error!("{message}");
-            commands.entity(entity).despawn();
-            if self.active.is_none() {
-                commands.insert_resource(LocalSpawnError(message.clone()));
+        let player = match binding {
+            Ok(player) => player,
+            Err(error) => {
+                let message = format!("Cannot bind avatar `{}`: {error}", pending.id);
+                error!("{message}");
+                commands.entity(entity).despawn();
+                if self.active.is_none() {
+                    commands.insert_resource(LocalSpawnError(message.clone()));
+                }
+                self.error = Some(message);
+                return;
             }
-            self.error = Some(message);
-            return;
-        }
+        };
         if let Some(old) = self.active.replace(ActiveAvatarModel {
             id: pending.id,
             entity,
+            player,
         }) {
             commands.entity(old.entity).despawn();
         }

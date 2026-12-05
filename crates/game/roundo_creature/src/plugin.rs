@@ -26,6 +26,7 @@ use crate::{
     GroundLocomotion, IntentBodyId, JumpCommandEvent, JumpInputMode, KinematicVelocity,
     LocomotionState, MovementAction, MovementCommandState, RecordBodyId,
     collision::move_aabb,
+    crouch::commit_crouch,
     formula::{snap_distance, surface_direction, surface_is_legal},
 };
 use avian3d::{
@@ -422,6 +423,7 @@ impl Plugin for CreatureMotionPlugin {
                 CreatureMotionSchedule,
                 (
                     discard_stale_factory_motion_solved_ticks.before(solve_creatures),
+                    commit_crouch.before(sync_movement_aabbs),
                     sync_movement_aabbs.before(solve_creatures),
                     solve_creatures,
                 ),
@@ -448,6 +450,10 @@ impl Plugin for CreatureMotionPlugin {
                     discard_stale_factory_motion_solved_ticks
                         .in_set(CreatureLifeSet::MotionCommit)
                         .before(solve_creatures),
+                    commit_crouch
+                        .in_set(CreatureLifeSet::MotionCommit)
+                        .in_set(CreatureMotionSet::Commit)
+                        .before(sync_movement_aabbs),
                     sync_movement_aabbs
                         .in_set(CreatureLifeSet::MotionCommit)
                         .before(solve_creatures),

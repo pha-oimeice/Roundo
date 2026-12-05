@@ -23,6 +23,18 @@ functions = ["roundo.move-forward"]
 display_name = "Move Backward"
 functions = ["roundo.move-backward"]
 
+[input_slots.jump]
+display_name = "Jump"
+functions = ["roundo.jump"]
+
+[input_slots.dash]
+display_name = "Dash"
+functions = ["roundo.dash"]
+
+[input_slots.crouch]
+display_name = "Crouch"
+functions = ["roundo.crouch"]
+
 # Client-owned shortcut resources.
 [input_slots.look]
 display_name = "Look"
@@ -43,7 +55,7 @@ functions = ["roundo.debug-overlay"]
 # Each action (input slot ID) must occur exactly once across these groups.
 [[input_categories]]
 name = "Movement"
-actions = ["roundo.move-forward", "roundo.move-backward", "roundo.move-left", "roundo.move-right", "roundo.move-up", "roundo.move-down"]
+actions = ["roundo.move-forward", "roundo.move-backward", "roundo.move-left", "roundo.move-right", "roundo.move-up", "roundo.move-down", "jump", "dash", "crouch"]
 
 [[input_categories]]
 name = "View"
@@ -70,11 +82,23 @@ slot = "cycle-view"
 key = "f5"
 
 [[input_bindings]]
+slot = "dash"
+key = "key_c"
+
+[[input_bindings]]
 slot = "roundo.move-up"
 key = "space"
 
 [[input_bindings]]
+slot = "jump"
+key = "space"
+
+[[input_bindings]]
 slot = "roundo.move-down"
+key = "shift_left"
+
+[[input_bindings]]
+slot = "crouch"
 key = "shift_left"
 
 [[input_bindings]]

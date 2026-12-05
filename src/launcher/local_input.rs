@@ -17,7 +17,10 @@ pub(super) enum Function {
     Forward,
     Backward,
     Jump,
+    Dash,
+    Crouch,
     Look,
+    DetachedUp,
     DetachedDown,
     GameMenu,
     DebugOverlay,
@@ -25,13 +28,16 @@ pub(super) enum Function {
 }
 
 impl Function {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::Left,
         Self::Right,
         Self::Forward,
         Self::Backward,
         Self::Jump,
+        Self::Dash,
+        Self::Crouch,
         Self::Look,
+        Self::DetachedUp,
         Self::DetachedDown,
         Self::GameMenu,
         Self::DebugOverlay,
@@ -44,8 +50,11 @@ impl Function {
             Self::Right => MOVE_RIGHT_FUNCTION,
             Self::Forward => MOVE_FORWARD_FUNCTION,
             Self::Backward => MOVE_BACKWARD_FUNCTION,
-            Self::Jump => MOVE_UP_FUNCTION,
+            Self::Jump => "roundo.jump",
+            Self::Dash => "roundo.dash",
+            Self::Crouch => "roundo.crouch",
             Self::Look => LOOK_FUNCTION,
+            Self::DetachedUp => MOVE_UP_FUNCTION,
             Self::DetachedDown => MOVE_DOWN_FUNCTION,
             Self::GameMenu => "roundo.game-menu",
             Self::DebugOverlay => "roundo.debug-overlay",
@@ -87,6 +96,20 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             Function::Look => {
                 commands.spawn((function, Action::<LookInput>::new(), context));
             }
+            Function::Crouch => {
+                commands.spawn((function, Action::<CrouchInput>::new(), context));
+            }
+            Function::Dash => {
+                commands.spawn((
+                    function,
+                    Action::<DigitalInput>::new(),
+                    ActionSettings {
+                        require_reset: true,
+                        ..Default::default()
+                    },
+                    context,
+                ));
+            }
             Function::Left
             | Function::Right
             | Function::Forward
@@ -94,7 +117,8 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             | Function::Jump => {
                 commands.spawn((function, Action::<DigitalInput>::new(), context));
             }
-            Function::DetachedDown
+            Function::DetachedUp
+            | Function::DetachedDown
             | Function::GameMenu
             | Function::DebugOverlay
             | Function::CycleView => {}
@@ -139,7 +163,11 @@ pub(super) fn sync_configured_bindings(
             Function::GameMenu | Function::DebugOverlay | Function::CycleView
         );
         for binding in desired {
-            spawn_binding(&mut commands, action, binding, press_only);
+            if matches!(*function, Function::Dash) {
+                commands.spawn((binding, BindingOf(action), Press::default()));
+            } else {
+                spawn_binding(&mut commands, action, binding, press_only);
+            }
         }
     }
 }
@@ -184,6 +212,10 @@ pub(super) struct LocalCharacter;
 pub(super) struct DigitalInput;
 
 #[derive(InputAction)]
+#[action_output(bool)]
+pub(super) struct CrouchInput;
+
+#[derive(InputAction)]
 #[action_output(Vec2)]
 pub(super) struct LookInput;
 
@@ -191,6 +223,8 @@ pub(super) struct LookInput;
 pub(super) struct LocalIntent {
     movement: Vec3,
     pub(super) pending_look: Vec2,
+    pub(super) dash_pending: bool,
+    pub(super) crouch_held: bool,
     jump_held: bool,
     jump_pending: bool,
     capturing: bool,
@@ -210,6 +244,7 @@ pub(super) fn sample_actions(
         Single<(Option<&Actions<LocalCharacter>>, &mut LocalIntent), With<LocalCharacter>>,
     >,
     digital: Query<(&Function, &Action<DigitalInput>)>,
+    crouch: Query<&Action<CrouchInput>>,
     look: Query<&Action<LookInput>>,
 ) {
     let Some(character) = character else { return };
@@ -221,7 +256,9 @@ pub(super) fn sample_actions(
     }
     let mut movement = Vec3::ZERO;
     let mut jump = false;
+    intent.crouch_held = false;
     if let Some(actions) = actions {
+        intent.crouch_held = crouch.iter_many(actions).matched().any(|action| **action);
         for (function, action) in digital.iter_many(actions).matched() {
             let strength = f32::from(**action);
             match function {
@@ -230,7 +267,10 @@ pub(super) fn sample_actions(
                 Function::Forward => movement.z += strength,
                 Function::Backward => movement.z -= strength,
                 Function::Jump => jump = **action,
-                Function::Look
+                Function::Dash => intent.dash_pending |= **action,
+                Function::Crouch
+                | Function::Look
+                | Function::DetachedUp
                 | Function::DetachedDown
                 | Function::GameMenu
                 | Function::DebugOverlay

@@ -37,7 +37,7 @@ impl Plugin for GameMenuPlugin {
                 (
                     back_from_game_menu,
                     sync_game_menu,
-                    avatar::sync_models,
+                    avatar::sync_avatar,
                     life::sync_lives,
                     owned_bodies::sync_owned_bodies,
                 )

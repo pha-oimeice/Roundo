@@ -10,6 +10,8 @@ pub mod attributes;
 mod bundles;
 mod collision;
 mod command_data;
+mod crouch;
+mod dash;
 mod discrete_command;
 mod environment;
 mod execution_policy;
@@ -44,6 +46,8 @@ pub use command_data::{
     CreatureLifeDataPlugin, CreatureMotionExperienceState, CreatureMotionRecord,
     CreatureObservation, GazeCommandEvent, MovementCommandState,
 };
+pub use crouch::Crouch;
+pub use dash::{Dash, DashStarted};
 pub use discrete_command::{JumpCommandEvent, OneTickCommandBudget, horizontal_movement_command};
 pub use environment::EnvironmentSample;
 pub use life::{BodyInstanceIds, ExecutionBodyId, IntentBodyId, RecordBodyId};

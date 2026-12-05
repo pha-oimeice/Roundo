@@ -156,6 +156,9 @@ impl PoseGraph {
             ("jump_start", &config.animations.jump_start, false),
             ("airborne", &config.animations.airborne, true),
             ("land", &config.animations.land, false),
+            ("dash", &config.animations.dash, false),
+            ("crouch_idle", &config.animations.crouch_idle, true),
+            ("crouch_move", &config.animations.crouch_move, true),
         ] {
             if !assigned.insert(action) {
                 return Err(format!(
@@ -168,6 +171,25 @@ impl PoseGraph {
             if actions[id].looping != looping {
                 return Err(format!(
                     "animations.{role}: action `{action}` must have looping = {looping}."
+                ));
+            }
+        }
+
+        for (role, name) in [
+            ("crouch_idle", &config.animations.crouch_idle),
+            ("crouch_move", &config.animations.crouch_move),
+        ] {
+            let id = action_ids[name];
+            // An uncovered property would use the standing fallback under a low ceiling.
+            if actions[id].joints.len() != targets.len()
+                || targets.values().any(|target| {
+                    coverage
+                        .get(target)
+                        .is_none_or(|tracks| tracks.iter().any(|track| !track.contains_key(&id)))
+                })
+            {
+                return Err(format!(
+                    "animations.{role}: crouch clips must animate the full rig."
                 ));
             }
         }
@@ -323,6 +345,32 @@ impl PoseGraph {
         })
     }
 
+    pub(super) fn play_once(
+        &self,
+        player: &mut AnimationPlayer,
+        name: &str,
+        duration: Option<f32>,
+    ) -> Result<AnimationNodeIndex, String> {
+        let &id = self
+            .action_ids
+            .get(name)
+            .ok_or_else(|| format!("Unknown skeletal action `{name}`."))?;
+        let action = &self.actions[id];
+        let speed = duration.map_or(1.0, |duration| action.duration / duration);
+        if !speed.is_finite() || speed <= 0.0 {
+            return Err(format!(
+                "Cannot fit skeletal action `{name}` to the playback duration."
+            ));
+        }
+        player.stop_all();
+        for &node in &action.nodes {
+            // Fresh activations play once, also for actions that normally loop or are sampled.
+            player.start(node).set_speed(speed);
+        }
+        self.apply_weights(player, |action| f32::from(action == id));
+        Ok(action.nodes[0])
+    }
+
     pub(super) fn is_finished(&self, player: &AnimationPlayer, name: &str) -> bool {
         let action = &self.actions[self.action_ids[name]];
         // All nodes for an action use the same duration, clock and playback direction.
@@ -350,15 +398,15 @@ impl PoseGraph {
         }
     }
 
-    fn apply_weights(&self, player: &mut AnimationPlayer, weights: &[f32]) {
+    fn apply_weights(&self, player: &mut AnimationPlayer, weight_of: impl Fn(usize) -> f32) {
         for part in &self.partitions {
             // Owners reserve their share even for properties on which they have no track.
-            let owned: f32 = part.owners.iter().map(|&id| weights[id]).sum();
+            let owned: f32 = part.owners.iter().map(|&id| weight_of(id)).sum();
             let supporting: f32 = part
                 .writers
                 .iter()
                 .filter(|writer| !writer.owns_joint)
-                .map(|writer| weights[writer.action])
+                .map(|writer| weight_of(writer.action))
                 .sum();
             let available = (1.0 - owned).max(0.0);
             let support_scale = if supporting > available {
@@ -369,7 +417,7 @@ impl PoseGraph {
             let mut written = 0.0;
             for writer in &part.writers {
                 if let Some(active) = player.animation_mut(writer.node) {
-                    let mut weight = weights[writer.action];
+                    let mut weight = weight_of(writer.action);
                     if !writer.owns_joint {
                         weight *= support_scale;
                     }
@@ -488,6 +536,7 @@ impl PoseBlend {
         selection: PoseSelection,
         delta: f32,
         seconds: f32,
+        snap: bool,
     ) {
         let PoseSelection {
             actions: selected,
@@ -518,7 +567,7 @@ impl PoseBlend {
                 }
             }
             self.selected = selected;
-            self.elapsed = 0.0;
+            self.elapsed = if snap { seconds } else { 0.0 };
         }
         self.elapsed = (self.elapsed + delta).min(seconds);
         let progress = self.elapsed / seconds;
@@ -550,6 +599,6 @@ impl PoseBlend {
         } else {
             self.ground_phase = 0.0;
         }
-        graph.apply_weights(player, &self.weights);
+        graph.apply_weights(player, |id| self.weights[id]);
     }
 }

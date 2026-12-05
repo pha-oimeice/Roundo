@@ -6,7 +6,7 @@ use avian3d::{
 };
 use bevy::{camera::CameraProjection, prelude::*};
 use roundo_creature::{
-    AabbDimensions, ContactTolerance, CreatureViewpoint, GazeAction, GazeOrientation,
+    AabbDimensions, ContactTolerance, CreatureViewpoint, Crouch, Dash, GazeAction, GazeOrientation,
     LocalMovementView, MovementAction,
 };
 use roundo_infrastructure::user_config::ClientHeadLookConfig;
@@ -21,7 +21,12 @@ const LOOK_PITCH_LIMIT: f32 = FRAC_PI_2 - 0.01;
 #[derive(Component, Default)]
 pub(in crate::launcher) struct LocalView {
     orbit: Option<OrbitView>,
+    pub(in crate::launcher) avatar_preview: bool,
 }
+
+/// Nominal body dimensions used for framing, independent of the active collision shape.
+#[derive(Component)]
+pub(super) struct LocalCameraFraming(pub(super) AabbDimensions);
 
 #[derive(Default)]
 struct OrbitView {
@@ -30,6 +35,7 @@ struct OrbitView {
     rear_yaw_side: Option<f32>,
     previous_position: Option<Vec3>,
     follow_offset: Vec3,
+    height_offset: f32,
     focus: Option<FocusLine>,
 }
 
@@ -206,6 +212,8 @@ pub(super) fn project_intent(
                 &GazeOrientation,
                 &mut LocalIntent,
                 &mut MovementAction,
+                &mut Crouch,
+                &mut Dash,
                 &mut GazeAction,
                 &mut LocalMovementView,
             ),
@@ -214,11 +222,23 @@ pub(super) fn project_intent(
     >,
 ) {
     let Some(character) = character else { return };
+    let (
+        pose,
+        aabb,
+        tolerance,
+        gaze,
+        mut intent,
+        mut movement,
+        mut crouch,
+        mut dash,
+        mut look,
+        mut movement_view,
+    ) = character.into_inner();
+    let dash_requested = std::mem::take(&mut intent.dash_pending);
     if !terrain.ready_for_motion {
         return;
     }
-    let (pose, aabb, tolerance, gaze, mut intent, mut movement, mut look, mut movement_view) =
-        character.into_inner();
+    crouch.requested = *control == LocalControl::Playing && intent.crouch_held;
     if *control != LocalControl::Playing {
         *movement = MovementAction::default();
         *look = GazeAction::default();
@@ -227,6 +247,9 @@ pub(super) fn project_intent(
     }
     let axis = intent.take_movement();
     *movement = MovementAction::new(axis.to_array()).expect("validated local movement axis");
+    if dash_requested {
+        dash.request();
+    }
     let settings = config.settings();
     let delta = -std::mem::take(&mut intent.pending_look) * settings.controls.mouse_sensitivity;
     let mut view = view
@@ -267,6 +290,7 @@ pub(super) fn sync_view(
         Single<(
             &mut LocalView,
             &ChildOf,
+            &LocalCameraFraming,
             &Camera,
             &Projection,
             &mut Transform,
@@ -294,6 +318,7 @@ pub(super) fn sync_view(
         (With<LocalCharacter>, Without<LocalView>),
     >,
     config: Res<ClientConfigStore>,
+    time: Res<Time>,
     voxels: VoxelRaycaster,
     spatial: SpatialQuery,
     sensors: Query<(), With<Sensor>>,
@@ -301,7 +326,8 @@ pub(super) fn sync_view(
     let (Some(view), Some(model)) = (view, model) else {
         return;
     };
-    let (mut view, parent, output, projection, mut camera) = view.into_inner();
+    let (mut view, parent, LocalCameraFraming(frame), output, projection, mut camera) =
+        view.into_inner();
     let Projection::Perspective(projection) = projection else {
         panic!("local camera must use perspective projection");
     };
@@ -309,40 +335,55 @@ pub(super) fn sync_view(
     let (pose, gaze, aabb, tolerance, movement, mut visual) = characters
         .get_mut(character)
         .expect("local camera has a live character parent");
-    let settings = &config.settings().camera;
-    let viewpoint = viewpoint(aabb, tolerance, settings.voxel_raycast_distance);
-    let local_ray = viewpoint
-        .ray_from_pose(Vec3::ZERO, gaze.0)
+    let settings = config.settings();
+    let sight = viewpoint(aabb, tolerance, settings.camera.voxel_raycast_distance);
+    let ray = sight
+        .ray_from_pose(pose.translation, gaze.0)
         .expect("valid creature gaze");
-    let eye = local_ray.origin;
-    let ray = Ray3d::new(pose.translation + eye, local_ray.direction);
-    let max_distance = viewpoint.maximum_distance();
+    let max_distance = sight.maximum_distance();
+    let first_person_eye = aabb.center_offset() + sight.eye_offset();
+    let camera_reference = viewpoint(frame, tolerance, max_distance);
+    let nominal_eye = frame.center_offset() + camera_reference.eye_offset();
 
-    let orbit_camera = view.orbit.as_mut().map(|orbit| {
+    let (orbit_camera, height_offset) = if let Some(orbit) = &mut view.orbit {
         let rotation = orbit.camera_rotation();
         let correction = orbit.follow_correction(
             pose.translation,
-            settings.follow_dead_zone_radius,
-            aabb,
+            settings.camera.follow_dead_zone_radius,
+            frame,
             movement.local_axis[2] != 0.0,
         );
-        (rotation, correction)
-    });
+        let target = first_person_eye.y - nominal_eye.y;
+        let response = look_response(
+            time.delta_secs(),
+            settings.character.animations.transition_seconds,
+        );
+        orbit.height_offset += (target - orbit.height_offset) * response;
+        (Some((rotation, correction)), orbit.height_offset)
+    } else if view.avatar_preview {
+        // Frame the avatar from the front without changing the selected camera mode.
+        let rotation = Quat::from_rotation_y(yaw_pitch(gaze.0).x + PI);
+        (Some((rotation, Vec3::ZERO)), 0.0)
+    } else {
+        (None, 0.0)
+    };
+    let orbit_eye = nominal_eye + Vec3::Y * height_offset;
     let orbit_offset = orbit_camera.and_then(|(rotation, correction)| {
         // Keep the character below the focus ray and fit its height in the default framing.
-        let half = aabb.half_extents();
-        let anchor_height = aabb.size().y + half.x;
+        let half = frame.half_extents();
+        let anchor_height = frame.size().y + half.x;
         let vertical_slope = (projection.fov * 0.5).tan();
         let setback = anchor_height / vertical_slope + half.z;
         let desired = Vec3::Y * anchor_height + rotation * Vec3::Z * setback + correction;
-        // Sweep from inside the character, not from an anchor that can be beyond a ceiling.
+        // Translate the whole sweep vertically; position along the orbit arm
+        // is still determined by nominal framing and actual obstructions only.
         let radius = projection.get_frustum_corners(-projection.near, -projection.far)[0].length();
         let (direction, distance) =
-            Dir3::new_and_length(desired - eye).expect("valid orbit offset");
+            Dir3::new_and_length(desired - nominal_eye).expect("valid orbit offset");
         let allowed = spatial
             .cast_shape_predicate(
                 &Collider::sphere(radius),
-                ray.origin.real(),
+                (pose.translation + orbit_eye).real(),
                 Quat::IDENTITY,
                 direction,
                 &ShapeCastConfig::from_max_distance(distance),
@@ -350,14 +391,22 @@ pub(super) fn sync_view(
                 &|hit| !sensors.contains(hit),
             )
             .map_or(distance, |hit| hit.distance);
-        let offset = eye + direction * allowed;
-        // In a tight space, fall back to the eye without changing the selected mode.
-        let clearance =
-            ((offset - aabb.center_offset()).abs() - aabb.half_extents()).max(Vec3::ZERO);
-        (clearance.length_squared() > radius * radius).then_some(offset)
+        let nominal_offset = nominal_eye + direction * allowed;
+        let clearance = ((nominal_offset - frame.center_offset()).abs() - half).max(Vec3::ZERO);
+        (clearance.length_squared() > radius * radius)
+            .then_some(nominal_offset + Vec3::Y * height_offset)
     });
-    camera.translation = orbit_offset.unwrap_or(eye);
-    camera.rotation = orbit_camera.map_or(gaze.0, |(rotation, _)| rotation);
+    // Obstructed orbit uses the same smoothed height. First person uses the
+    // Creature's actual eye and gaze ray without an orbit transition.
+    camera.translation = orbit_offset.unwrap_or(if view.orbit.is_some() {
+        orbit_eye
+    } else {
+        first_person_eye
+    });
+    let orbit_rotation = orbit_camera
+        .filter(|_| view.orbit.is_some() || orbit_offset.is_some())
+        .map(|(rotation, _)| rotation);
+    camera.rotation = orbit_rotation.unwrap_or(gaze.0);
 
     let mut model_visibility = model.into_inner();
     model_visibility.set_if_neq(if orbit_offset.is_some() {
@@ -387,15 +436,19 @@ pub(super) fn sync_view(
             marker_size,
         }
     };
-    visual.sight = Some(trace(ray));
-    // Share the displayed focus endpoint with the next fixed input projection.
-    // In first person the camera and eye already share one ray.
-    visual.focus = view.orbit.as_mut().map(|orbit| {
-        let focus = trace(Ray3d::new(camera_origin, forward));
+    // Derive the focus from the final camera pose, including obstacle correction.
+    let focus = trace(Ray3d::new(camera_origin, forward));
+    visual.focus = Some(focus);
+    visual.sight = Some(if orbit_rotation.is_none() {
+        focus
+    } else {
+        trace(ray)
+    });
+    if let Some(orbit) = &mut view.orbit {
+        // The next fixed tick aims Creature gaze at the displayed focus endpoint.
         orbit.focus = Some(FocusLine {
             ray: focus.ray,
             distance: focus.distance,
         });
-        focus
-    });
+    }
 }
