@@ -77,6 +77,7 @@ pub(super) enum Shortcut {
     PauseOrBack,
     SecondaryBack,
     GameMenu,
+    Inventory,
     DebugOverlay,
     CycleView,
 }
@@ -85,6 +86,7 @@ impl Shortcut {
     fn configurable_function(self) -> Option<Function> {
         match self {
             Self::GameMenu => Some(Function::GameMenu),
+            Self::Inventory => Some(Function::Inventory),
             Self::DebugOverlay => Some(Function::DebugOverlay),
             Self::CycleView => Some(Function::CycleView),
             Self::PauseOrBack | Self::SecondaryBack => None,
@@ -99,6 +101,7 @@ fn spawn_shortcuts(mut commands: Commands) {
         (Shortcut::PauseOrBack, Some(KeyCode::Escape.into())),
         (Shortcut::SecondaryBack, Some(MouseButton::Right.into())),
         (Shortcut::GameMenu, None),
+        (Shortcut::Inventory, None),
         (Shortcut::DebugOverlay, None),
         (Shortcut::CycleView, None),
     ] {
@@ -144,6 +147,8 @@ fn sync_shortcut_gates(
         let blocked = !window.focused
             || (shortcut.configurable_function().is_some() && !game_shortcuts)
             || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
+            || (matches!(shortcut, Shortcut::Inventory)
+                && !matches!(*control, LocalControl::Playing | LocalControl::Inventory))
             || (*binding == MouseButton::Left.into() && primary_on_ui);
         // Keep evaluating Press on blocked bindings so a held click cannot fire
         // later just because its pointer moved off the widget.
@@ -198,6 +203,7 @@ fn route_shortcuts(
     let mut escape = false;
     let mut secondary = false;
     let mut game_menu = false;
+    let mut inventory = false;
     let mut debug_overlay = false;
     let mut cycle_view = false;
     for (shortcut, state) in &shortcuts {
@@ -208,6 +214,7 @@ fn route_shortcuts(
             Shortcut::PauseOrBack => escape = true,
             Shortcut::SecondaryBack => secondary = true,
             Shortcut::GameMenu => game_menu = true,
+            Shortcut::Inventory => inventory = true,
             Shortcut::DebugOverlay => debug_overlay = true,
             Shortcut::CycleView => cycle_view = true,
         }
@@ -228,6 +235,8 @@ fn route_shortcuts(
             *control = LocalControl::PauseMenu;
         } else if game_menu {
             *control = LocalControl::GameMenu;
+        } else if inventory {
+            *control = LocalControl::Inventory;
         } else if cycle_view {
             let (parent, mut view) = view.expect("playing local game has a camera").into_inner();
             view.cycle(
@@ -235,6 +244,10 @@ fn route_shortcuts(
                     .expect("local character has gaze")
                     .0,
             );
+        }
+    } else if *control == LocalControl::Inventory {
+        if inventory || escape || game_menu || secondary {
+            *control = LocalControl::Playing;
         }
     } else {
         back.0 = escape || game_menu || secondary;

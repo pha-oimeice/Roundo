@@ -609,8 +609,12 @@ fn load_save(
                 "Terrain algorithm changed on disk; reopen the launcher before loading.".into(),
             );
         }
+        if let Err(error) = start_local_player(world, save_id, login) {
+            return world
+                .resource_mut::<DirectoryFeedback>()
+                .report(DirectoryKind::Local, error);
+        }
         install_save_terrain(world, save_id, terrain_algorithm);
-        start_local_player(world, save_id, login);
         world
             .resource_mut::<DirectoryFeedback>()
             .clear(DirectoryKind::Local);

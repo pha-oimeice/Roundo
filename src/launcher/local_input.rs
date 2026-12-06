@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use bevy::prelude::*;
+use bevy::{picking::pointer::PointerButton, prelude::*};
 use bevy_enhanced_input::prelude::*;
 use roundo_infrastructure::user_config::{ClientInputKey, ClientSettingsConfig};
 use roundo_marionette::{
@@ -23,12 +23,15 @@ pub(super) enum Function {
     DetachedUp,
     DetachedDown,
     GameMenu,
+    Inventory,
+    InventoryPan,
+    InventoryMoveItem,
     DebugOverlay,
     CycleView,
 }
 
 impl Function {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 16] = [
         Self::Left,
         Self::Right,
         Self::Forward,
@@ -40,6 +43,9 @@ impl Function {
         Self::DetachedUp,
         Self::DetachedDown,
         Self::GameMenu,
+        Self::Inventory,
+        Self::InventoryPan,
+        Self::InventoryMoveItem,
         Self::DebugOverlay,
         Self::CycleView,
     ];
@@ -57,9 +63,33 @@ impl Function {
             Self::DetachedUp => MOVE_UP_FUNCTION,
             Self::DetachedDown => MOVE_DOWN_FUNCTION,
             Self::GameMenu => "roundo.game-menu",
+            Self::Inventory => "roundo.inventory",
+            Self::InventoryPan => "roundo.inventory-pan",
+            Self::InventoryMoveItem => "roundo.inventory-move-item",
             Self::DebugOverlay => "roundo.debug-overlay",
             Self::CycleView => "roundo.cycle-view",
         }
+    }
+
+    pub(super) fn bound_keys(
+        self,
+        settings: &ClientSettingsConfig,
+    ) -> impl Iterator<Item = ClientInputKey> + '_ {
+        settings.input_bindings.iter().filter_map(move |edge| {
+            settings.input_slots[&edge.slot]
+                .functions
+                .contains(self.name())
+                .then_some(edge.key)
+        })
+    }
+}
+
+pub(super) fn inventory_drag_button(key: ClientInputKey) -> Option<PointerButton> {
+    // Secondary is reserved for Back; Bevy picking does not emit drag events for extra buttons.
+    match key {
+        ClientInputKey::MouseLeft => Some(PointerButton::Primary),
+        ClientInputKey::MouseMiddle => Some(PointerButton::Middle),
+        _ => None,
     }
 }
 
@@ -77,7 +107,14 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
             .get(&edge.slot)
             .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
         for name in &slot.functions {
-            if (name == LOOK_FUNCTION) != (edge.key == ClientInputKey::MouseMotion) {
+            let valid = if name == Function::InventoryPan.name()
+                || name == Function::InventoryMoveItem.name()
+            {
+                inventory_drag_button(edge.key).is_some()
+            } else {
+                (name == LOOK_FUNCTION) == (edge.key == ClientInputKey::MouseMotion)
+            };
+            if !valid {
                 return Err(format!(
                     "Input `{}` in slot `{}` is not valid for function `{name}`",
                     physical_binding(edge.key),
@@ -120,6 +157,9 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             Function::DetachedUp
             | Function::DetachedDown
             | Function::GameMenu
+            | Function::Inventory
+            | Function::InventoryPan
+            | Function::InventoryMoveItem
             | Function::DebugOverlay
             | Function::CycleView => {}
         }
@@ -139,16 +179,7 @@ pub(super) fn sync_configured_bindings(
             continue;
         }
         // Multiple slots can reach the same action and key. Materialize that edge only once.
-        let keys: BTreeSet<_> = settings
-            .input_bindings
-            .iter()
-            .filter(|edge| {
-                settings.input_slots[&edge.slot]
-                    .functions
-                    .contains(function.name())
-            })
-            .map(|edge| edge.key)
-            .collect();
+        let keys: BTreeSet<_> = function.bound_keys(settings).collect();
         let mut desired: Vec<_> = keys.into_iter().map(physical_binding).collect();
         for entity in current.into_iter().flatten() {
             let binding = bindings.get(entity).expect("binding entity has an input");
@@ -160,7 +191,7 @@ pub(super) fn sync_configured_bindings(
         }
         let press_only = matches!(
             *function,
-            Function::GameMenu | Function::DebugOverlay | Function::CycleView
+            Function::GameMenu | Function::Inventory | Function::DebugOverlay | Function::CycleView
         );
         for binding in desired {
             if matches!(*function, Function::Dash) {
@@ -265,6 +296,9 @@ pub(super) fn sample_actions(
                 | Function::DetachedUp
                 | Function::DetachedDown
                 | Function::GameMenu
+                | Function::Inventory
+                | Function::InventoryPan
+                | Function::InventoryMoveItem
                 | Function::DebugOverlay
                 | Function::CycleView => unreachable!("not a character digital action"),
             }

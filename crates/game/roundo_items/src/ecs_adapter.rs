@@ -2,8 +2,8 @@
 
 use crate::{
     DeclaredItemData, ItemAccessError, ItemDataStore, ItemDefinitions, ItemDestructionError,
-    ItemInstallError, ItemInstanceId, ItemModifyAccess, ItemReadAccess, ItemRuntimeSetup,
-    ItemSchema, SpecializedData, access::ItemAccessTarget,
+    ItemInstallError, ItemInstanceId, ItemModifyAccess, ItemPublicationError, ItemReadAccess,
+    ItemRuntimeSetup, ItemSchema, SpecializedData, access::ItemAccessTarget,
 };
 use bevy::{
     ecs::{system::SystemParam, world::WorldId},
@@ -12,8 +12,8 @@ use bevy::{
 use roundo_infrastructure::dsa::data_structure::resource_access::{
     AccessError, Owner, ResourceAccessManager, Shared,
 };
-use roundo_inventory::{Inventories, InventoryError, ItemId};
 use roundo_infrastructure::mod_manager::ResourceName;
+use roundo_inventory::{Inventories, InventoryError, InventoryHandle, ItemId};
 use std::collections::HashMap;
 
 #[derive(Resource)]
@@ -68,8 +68,8 @@ fn install_with_manager(
 
 /// Trusted host capability for publishing native data and an authorization target.
 ///
-/// This is not a native-code sandbox. Publication does not issue an ItemId,
-/// grant recipient access or complete an Inventory/game-instance transaction.
+/// This is not a native-code sandbox. The caller supplies the ItemId and is
+/// responsible for distributing the grants returned by held publication.
 #[derive(SystemParam)]
 pub struct ItemPublisher<'w, 's> {
     world: Local<'s, WorldId>,
@@ -82,17 +82,53 @@ impl ItemPublisher<'_, '_> {
     /// Registered Specialized sources can subsequently be composed through ItemWrites.
     /// This creates a data authorization target, not custody or gameplay permission.
     pub fn publish_instance(&mut self, item: ItemId) -> Result<(), ItemAccessError> {
+        let owner = self.create_unpublished_owner(item)?;
+        self.authority.owners.insert(item, owner);
+        Ok(())
+    }
+
+    /// Publishes one untyped instance with a specialized payload and immediate custody.
+    /// The returned grants address exactly that instance. A rejection publishes no
+    /// instance, grants, payload or custody; issuance and ID reuse remain host policy.
+    pub fn publish_held_instance<T: SpecializedData>(
+        &mut self,
+        inventories: &mut Inventories<'_, '_>,
+        inventory: InventoryHandle,
+        item: ItemId,
+        schema: ItemSchema<T>,
+        value: T,
+    ) -> Result<(ItemReadAccess, ItemModifyAccess), ItemPublicationError> {
+        inventories
+            .check_world(*self.world)
+            .and_then(|()| inventories.owner(inventory))
+            .map_err(ItemPublicationError::Inventory)?;
+        let mut owner = self.create_unpublished_owner(item)?;
+        let read = owner.grant_read().map_err(ItemAccessError::Access)?;
+        let modify = owner.grant_modify().map_err(ItemAccessError::Access)?;
+        self.data
+            .store
+            .set_specialized(schema, item, value)
+            .map_err(ItemAccessError::Data)?;
+        if let Err(error) = inventories.insert(inventory, item) {
+            self.data.store.remove_item(item);
+            return Err(ItemPublicationError::Inventory(error));
+        }
+        self.authority.owners.insert(item, owner);
+        Ok((ItemReadAccess(read), ItemModifyAccess(modify)))
+    }
+
+    fn create_unpublished_owner(
+        &self,
+        item: ItemId,
+    ) -> Result<Owner<ItemAccessTarget, Shared>, ItemAccessError> {
         check_world(*self.world, &self.data, &self.authority)?;
         if self.authority.owners.contains_key(&item) || self.data.store.type_key(item).is_some() {
             return Err(ItemAccessError::AlreadyPublished);
         }
-        let owner = self
-            .authority
+        self.authority
             .manager
             .create(ItemAccessTarget { item })
-            .map_err(|error| ItemAccessError::Access(error.error))?;
-        self.authority.owners.insert(item, owner);
-        Ok(())
+            .map_err(|error| ItemAccessError::Access(error.error))
     }
 
     /// Publishes one known definition under an externally supplied identity.

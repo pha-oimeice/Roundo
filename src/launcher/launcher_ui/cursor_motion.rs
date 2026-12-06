@@ -7,7 +7,7 @@ use bevy::{
     window::{PrimaryWindow, WindowRef},
 };
 
-const SLIDE_DURATION: Duration = Duration::from_millis(50);
+use super::UI_MOTION_INTERVAL;
 
 pub(super) struct CursorMotionPlugin;
 
@@ -115,11 +115,14 @@ fn update_cursor(
                 )
             });
             let elapsed = time.elapsed() - started_at;
-            if elapsed >= SLIDE_DURATION || from == target {
+            if elapsed >= UI_MOTION_INTERVAL || from == target {
                 target
             } else {
                 motion.0 = Some(Movement::Slide(slide));
-                from.lerp(target, elapsed.as_secs_f32() / SLIDE_DURATION.as_secs_f32())
+                from.lerp(
+                    target,
+                    elapsed.as_secs_f32() / UI_MOTION_INTERVAL.as_secs_f32(),
+                )
             }
         }
     };

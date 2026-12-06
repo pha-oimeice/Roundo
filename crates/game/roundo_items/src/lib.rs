@@ -70,8 +70,9 @@
 //! authority. Owned copies carry no runtime permission.
 //!
 //! Publisher, administration, lifecycle and writes have conflicting resource
-//! access; use separate ordinary systems in an explicit order. Publication and
-//! initialization are not a single transaction. [`ItemLifecycle::destroy`] checks
+//! access; use separate ordinary systems in an explicit order. To publish an
+//! instance with specialized data and custody together, use
+//! [`ItemPublisher::publish_held_instance`]. [`ItemLifecycle::destroy`] checks
 //! exact instance identity and commits terminal custody/data cleanup together;
 //! the host still coordinates its spatial representations and cached grants.
 //!
@@ -102,7 +103,8 @@ mod runtime_setup;
 mod store;
 
 pub use access::{
-    ItemAccessError, ItemDestructionError, ItemInstallError, ItemModifyAccess, ItemReadAccess,
+    ItemAccessError, ItemDestructionError, ItemInstallError, ItemModifyAccess,
+    ItemPublicationError, ItemReadAccess,
 };
 pub use ecs_adapter::{
     ItemAdministration, ItemLifecycle, ItemPublisher, ItemReads, ItemWrites, install_items,

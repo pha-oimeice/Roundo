@@ -1,5 +1,7 @@
 //! Native launcher scene and in-place panel navigation.
 
+use std::time::Duration;
+
 use bevy::{
     app::AppExit,
     camera::visibility::VisibilitySystems,
@@ -51,6 +53,7 @@ mod game_menu;
 mod general;
 mod graphics;
 mod highlight;
+mod inventory;
 mod local_saves;
 mod markdown;
 mod menu_icons;
@@ -89,6 +92,7 @@ impl Plugin for LauncherUiPlugin {
             profiles::ProfilesPlugin,
             remote_servers::RemoteDirectoryPlugin,
         ))
+        .add_plugins(inventory::InventoryUiPlugin)
         .init_resource::<directory::DirectoryFeedback>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_observer(highlight::preserve_button_cursor)
@@ -150,6 +154,7 @@ const ROUNDO_TITLE_FONT_SIZE_PX: f32 = 60.0;
 const LAUNCHER_SIDEBAR_INSET: Val = Val::Px(24.0);
 const LAUNCHER_PANEL_GAP: Val = Val::Px(1.0);
 const MENU_PANEL_INSET: Val = Val::Px(24.0);
+const UI_MOTION_INTERVAL: Duration = Duration::from_millis(50);
 const DIRECTORY_LEFT_GAP_PERCENT: f32 = 55.0;
 const LAUNCHER_TAB_FONT_SIZE_PX: f32 = 20.0;
 

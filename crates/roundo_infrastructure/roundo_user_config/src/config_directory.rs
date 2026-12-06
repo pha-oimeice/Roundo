@@ -11,6 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     path::{Component, PathBuf},
 };
 
@@ -22,6 +23,7 @@ pub struct ConfigDirectory {
 }
 
 const CLIENT_UI_PATH: &str = "client/ui.toml";
+const ITEM_IDENTITY_PATH: &str = "server/item-ids.toml";
 
 #[derive(Serialize, Deserialize)]
 struct ProcessConfig {
@@ -186,13 +188,37 @@ impl ConfigDirectory {
     }
 
     pub fn load_item_identity(&self) -> Result<ItemIdentityConfig, String> {
-        self.read("server/item-ids.toml")
+        self.read(ITEM_IDENTITY_PATH)
     }
 
-    /// The caller must hold the installation's item-ID reservation lock from
-    /// before reading the checkpoint until after this durable replacement.
-    pub fn save_item_identity(&self, config: &ItemIdentityConfig) -> Result<(), String> {
-        self.write("server/item-ids.toml", config, None)
+    /// Permanently reserves an inclusive slice of this installation's assigned range.
+    /// The same document snapshot is validated under the exclusive staging slot at
+    /// save time; a competing update rejects the reservation before IDs are returned.
+    pub fn reserve_item_ids(&self, count: NonZeroUsize) -> Result<(u128, u128), String> {
+        let mut document = ConfigDocument::open(self.root.join(ITEM_IDENTITY_PATH))?;
+        let mut checkpoint: ItemIdentityConfig = document.read()?;
+        let first = checkpoint
+            .next
+            .as_deref()
+            .ok_or_else(|| format!("{ITEM_IDENTITY_PATH}: no unused item IDs remain"))?
+            .parse::<u128>()
+            .map_err(|err| format!("{ITEM_IDENTITY_PATH}: invalid next item ID: {err}"))?;
+        let limit = checkpoint
+            .last
+            .as_deref()
+            .ok_or_else(|| format!("{ITEM_IDENTITY_PATH}: missing last item ID"))?
+            .parse::<u128>()
+            .map_err(|err| format!("{ITEM_IDENTITY_PATH}: invalid last item ID: {err}"))?;
+        let last = first
+            .checked_add(count.get() as u128 - 1)
+            .filter(|last| *last <= limit)
+            .ok_or_else(|| format!("{ITEM_IDENTITY_PATH}: not enough unused item IDs"))?;
+        checkpoint.next = (last < limit).then(|| (last + 1).to_string());
+        document.update(&checkpoint, None).map_err(|err| {
+            format!("{ITEM_IDENTITY_PATH}: cannot advance item ID checkpoint: {err}")
+        })?;
+        document.save::<ItemIdentityConfig>()?;
+        Ok((first, last))
     }
 
     /// Writes only the explicitly edited setting. Other values may have been

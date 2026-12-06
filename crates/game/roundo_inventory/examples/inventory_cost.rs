@@ -216,7 +216,7 @@ fn snapshot(fixture: &mut Fixture) -> Snapshot {
         buckets: fixture
             .owners
             .iter()
-            .map(|&o| i.for_body(o).map(|v| v.into_iter().collect()))
+            .map(|&o| i.for_owner(o).map(|v| v.into_iter().collect()))
             .collect(),
         len: i.len(),
     })

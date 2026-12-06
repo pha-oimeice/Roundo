@@ -48,6 +48,18 @@ functions = ["roundo.cycle-view"]
 display_name = "Game Menu"
 functions = ["roundo.game-menu"]
 
+[input_slots.inventory]
+display_name = "Inventory"
+functions = ["roundo.inventory"]
+
+[input_slots.inventory-pan]
+display_name = "Pan Inventory"
+functions = ["roundo.inventory-pan"]
+
+[input_slots.inventory-move-item]
+display_name = "Move Inventory Item"
+functions = ["roundo.inventory-move-item"]
+
 [input_slots.debug-overlay]
 display_name = "Debug Overlay"
 functions = ["roundo.debug-overlay"]
@@ -63,11 +75,23 @@ actions = ["look", "cycle-view"]
 
 [[input_categories]]
 name = "Interface"
-actions = ["game-menu", "debug-overlay"]
+actions = ["game-menu", "inventory", "inventory-pan", "inventory-move-item", "debug-overlay"]
 
 [[input_bindings]]
 slot = "game-menu"
 key = "tab"
+
+[[input_bindings]]
+slot = "inventory"
+key = "key_i"
+
+[[input_bindings]]
+slot = "inventory-pan"
+key = "mouse_middle"
+
+[[input_bindings]]
+slot = "inventory-move-item"
+key = "mouse_left"
 
 [[input_bindings]]
 slot = "debug-overlay"

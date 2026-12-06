@@ -1,4 +1,5 @@
-use bevy::ecs::world::WorldId;
+use bevy::ecs::{entity::Entity, world::WorldId};
+use roundo_contracts::PlayerId;
 use roundo_life::ConceptBodyHandle;
 use std::{
     fmt,
@@ -85,26 +86,17 @@ impl InventoryHandle {
     }
 }
 
-/// A domain-bound exact Body selection, not Player authorization or proof of
-/// the origin of a bare Body handle. Life liveness requires adapter validation.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct InventoryOwner {
-    domain: InventoryDomain,
-    body: ConceptBodyHandle,
+pub(crate) enum Custodian {
+    Body(ConceptBodyHandle),
+    Player { id: PlayerId, entity: Entity },
 }
 
-impl InventoryOwner {
-    pub(crate) const fn new(domain: InventoryDomain, body: ConceptBodyHandle) -> Self {
-        Self { domain, body }
-    }
-    pub(crate) const fn domain(self) -> InventoryDomain {
-        self.domain
-    }
-    /// The exact associated Body, not proof of its current liveness or authority.
-    /// Use `Inventories` operations to revalidate this owner before accessing custody.
-    pub const fn body(self) -> ConceptBodyHandle {
-        self.body
-    }
+/// A domain-bound exact owner selection, not authorization.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct InventoryOwner {
+    pub(crate) domain: InventoryDomain,
+    pub(crate) custodian: Custodian,
 }
 
 /// Structural errors leave the live core unchanged; panic/abort/allocation

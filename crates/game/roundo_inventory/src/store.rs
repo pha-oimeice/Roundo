@@ -1,7 +1,10 @@
-//! Private structural core. All normal access must go through a Life adapter.
+//! Private structural core. All normal access validates exact owner liveness.
 //! No callbacks, rules, external item data, capacity policy, or liveness claims.
 
-use crate::{InventoryError, InventoryHandle, InventoryOwner, ItemId, id::InventoryDomain};
+use crate::{
+    InventoryError, InventoryHandle, InventoryOwner, ItemId,
+    id::{Custodian, InventoryDomain},
+};
 use bevy::{ecs::world::WorldId, prelude::Resource};
 use roundo_life::ConceptBodyHandle;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +13,7 @@ type Result<T> = std::result::Result<T, InventoryError>;
 
 #[derive(Debug)]
 struct Entry {
-    body: ConceptBodyHandle,
+    custodian: Custodian,
     items: HashSet<ItemId>,
 }
 
@@ -28,7 +31,7 @@ pub(crate) struct InventoryStore {
     slots: Vec<Slot>,
     free: Vec<u32>,
     holders: HashMap<ItemId, InventoryHandle>,
-    owners: HashMap<ConceptBodyHandle, HashSet<InventoryHandle>>,
+    owners: HashMap<Custodian, HashSet<InventoryHandle>>,
     live_count: usize,
     public: Option<InventoryHandle>,
 }
@@ -54,7 +57,10 @@ impl InventoryStore {
         if self.public.is_some() {
             return Err(InventoryError::PublicProtected);
         }
-        self.public = Some(self.create(InventoryOwner::new(self.domain, body))?);
+        self.public = Some(self.create(InventoryOwner {
+            domain: self.domain,
+            custodian: Custodian::Body(body),
+        })?);
         Ok(())
     }
 
@@ -67,7 +73,7 @@ impl InventoryStore {
     }
 
     fn check_owner(&self, owner: InventoryOwner) -> Result<()> {
-        if owner.domain() == self.domain {
+        if owner.domain == self.domain {
             Ok(())
         } else {
             Err(InventoryError::WrongDomain)
@@ -87,13 +93,16 @@ impl InventoryStore {
     }
 
     pub(crate) fn owner(&self, handle: InventoryHandle) -> Result<InventoryOwner> {
-        Ok(InventoryOwner::new(self.domain, self.entry(handle)?.body))
+        Ok(InventoryOwner {
+            domain: self.domain,
+            custodian: self.entry(handle)?.custodian,
+        })
     }
 
     pub(crate) fn create(&mut self, owner: InventoryOwner) -> Result<InventoryHandle> {
         self.check_owner(owner)?;
         if let Some(public) = self.public
-            && self.entry(public)?.body == owner.body()
+            && self.entry(public)?.custodian == owner.custodian
         {
             return Err(InventoryError::PublicProtected);
         }
@@ -113,27 +122,30 @@ impl InventoryStore {
         debug_assert!(slot.entry.is_none());
         let handle = InventoryHandle::new(self.domain, index, slot.generation);
         slot.entry = Some(Entry {
-            body: owner.body(),
+            custodian: owner.custodian,
             items: HashSet::new(),
         });
-        self.owners.entry(owner.body()).or_default().insert(handle);
+        self.owners
+            .entry(owner.custodian)
+            .or_default()
+            .insert(handle);
         self.live_count += 1;
         Ok(handle)
     }
 
     pub(crate) fn remove(&mut self, handle: InventoryHandle) -> Result<()> {
-        let body = self.entry(handle)?.body;
+        let custodian = self.entry(handle)?.custodian;
         if self.public == Some(handle) {
             return Err(InventoryError::PublicProtected);
         }
         self.remove_validated(handle);
         let bucket = self
             .owners
-            .get_mut(&body)
+            .get_mut(&custodian)
             .expect("occupied inventory has owner index");
         bucket.remove(&handle);
         if bucket.is_empty() {
-            self.owners.remove(&body);
+            self.owners.remove(&custodian);
         }
         Ok(())
     }
@@ -273,30 +285,29 @@ impl InventoryStore {
             .collect()
     }
 
-    /// Indexed custody lookup only; Life liveness is the adapter's concern.
+    /// Indexed custody lookup only; owner liveness is the adapter's concern.
     pub(crate) fn holder(&self, item: ItemId) -> Result<Option<InventoryHandle>> {
         Ok(self.holders.get(&item).copied())
     }
 
-    pub(crate) fn for_body(&self, owner: InventoryOwner) -> Result<Vec<InventoryHandle>> {
+    pub(crate) fn for_owner(&self, owner: InventoryOwner) -> Result<Vec<InventoryHandle>> {
         self.check_owner(owner)?;
         Ok(self
             .owners
-            .get(&owner.body())
+            .get(&owner.custodian)
             .map(|handles| handles.iter().copied().collect())
             .unwrap_or_default())
     }
 
-    /// Retires only this exact Body's inventories, spilling their direct items
-    /// into Public. No recursive item/Body traversal or unrelated scan occurs.
-    pub(crate) fn clear_owner(&mut self, body: ConceptBodyHandle) -> usize {
+    /// Retires only this exact owner's inventories, spilling direct items into Public.
+    pub(crate) fn clear_owner(&mut self, custodian: Custodian) -> usize {
         if self
             .public
-            .is_some_and(|handle| self.entry(handle).is_ok_and(|e| e.body == body))
+            .is_some_and(|handle| self.entry(handle).is_ok_and(|e| e.custodian == custodian))
         {
             return 0;
         }
-        let Some(handles) = self.owners.remove(&body) else {
+        let Some(handles) = self.owners.remove(&custodian) else {
             return 0;
         };
         let count = handles.len();

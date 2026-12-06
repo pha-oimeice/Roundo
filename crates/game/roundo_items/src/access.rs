@@ -4,8 +4,8 @@ use crate::{ItemDataError, ItemInstanceId};
 use roundo_infrastructure::dsa::data_structure::resource_access::{
     AccessError, ModifyAccess, ReadAccess, Shared,
 };
-use roundo_inventory::{InventoryError, ItemId};
 use roundo_infrastructure::mod_manager::ResourceName;
+use roundo_inventory::{InventoryError, ItemId};
 use std::{error::Error, fmt};
 
 /// Installation refuses to replace either half of an existing runtime.
@@ -55,6 +55,37 @@ impl Error for ItemAccessError {
             Self::Data(error) => Some(error),
             _ => None,
         }
+    }
+}
+
+/// Rejection of instance publication with immediate inventory custody.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ItemPublicationError {
+    Item(ItemAccessError),
+    Inventory(InventoryError),
+}
+
+impl fmt::Display for ItemPublicationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Item(error) => write!(formatter, "item publication rejected: {error}"),
+            Self::Inventory(error) => write!(formatter, "item custody rejected: {error}"),
+        }
+    }
+}
+
+impl Error for ItemPublicationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Item(error) => Some(error),
+            Self::Inventory(error) => Some(error),
+        }
+    }
+}
+
+impl From<ItemAccessError> for ItemPublicationError {
+    fn from(error: ItemAccessError) -> Self {
+        Self::Item(error)
     }
 }
 

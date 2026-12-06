@@ -1,8 +1,13 @@
 //! Deploys bundled assets, Mods, and configuration beside the launcher.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 const ASSETS_DIR: &str = "assets";
+const ITEM_ID_CHECKPOINT: &str = "server/item-ids.toml";
 
 fn main() {
     let workspace_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -26,8 +31,28 @@ fn main() {
         .expect("failed to deploy assets beside the launcher executable");
     copy_mods(&mods, &profile.join("mods"))
         .expect("failed to deploy Mods beside the launcher executable");
-    copy_directory_contents(&config, &profile.join("config"), None)
+    deploy_config(&config, &profile.join("config"))
         .expect("failed to deploy categorized configuration beside the launcher executable");
+}
+
+fn deploy_config(source: &Path, destination: &Path) -> io::Result<()> {
+    let seed = source.join(ITEM_ID_CHECKPOINT);
+    copy_directory_contents(source, destination, Some(&seed))?;
+    // A rebuild must never reissue IDs reserved by a previous run.
+    let path = destination.join(ITEM_ID_CHECKPOINT);
+    let contents = fs::read(seed)?;
+    match fs::File::create_new(&path) {
+        Ok(mut file) => {
+            let result = file.write_all(&contents).and_then(|()| file.sync_all());
+            drop(file);
+            if result.is_err() {
+                let _ = fs::remove_file(&path);
+            }
+            result
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn deploy_assets(source: &Path, destination: &Path) -> io::Result<()> {
@@ -67,7 +92,7 @@ fn copy_mods(source: &Path, destination: &Path) -> io::Result<()> {
 fn copy_directory_contents(
     source: &Path,
     destination: &Path,
-    excluded_directory: Option<&Path>,
+    excluded_path: Option<&Path>,
 ) -> io::Result<()> {
     let entries = fs::read_dir(source)?;
     fs::create_dir_all(destination)?;
@@ -75,12 +100,12 @@ fn copy_directory_contents(
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
-        if file_type.is_dir() && excluded_directory == Some(path.as_path()) {
+        if excluded_path == Some(path.as_path()) {
             continue;
         }
         let target = destination.join(entry.file_name());
         if file_type.is_dir() {
-            copy_directory_contents(&path, &target, excluded_directory)?;
+            copy_directory_contents(&path, &target, excluded_path)?;
         } else if file_type.is_file() {
             fs::copy(&path, target)?;
         } else {

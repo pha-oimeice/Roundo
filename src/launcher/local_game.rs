@@ -21,6 +21,7 @@ use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
     user_config::{CharacterActionConfig, LauncherEntryId, LocalTerrainAlgorithm},
 };
+use roundo_inventory::InventoryPlugin;
 use roundo_life::{LifeInstances, LifeRuntimePlugin};
 use roundo_local_coordinate::{
     CHUNK_EDGE_LENGTH, CoordinateIncarnation, DEFAULT_PCG_LOCAL_COORDINATE_ID,
@@ -44,6 +45,7 @@ use super::{
 mod animation;
 mod debug_bodies;
 mod model;
+pub(super) mod player_inventory;
 mod view;
 pub(super) use animation::AvatarAnimationPreview;
 use animation::{
@@ -76,6 +78,7 @@ pub(super) enum LocalControl {
     Playing,
     PauseMenu,
     GameMenu,
+    Inventory,
 }
 
 #[derive(Resource)]
@@ -128,6 +131,7 @@ impl Plugin for LocalGamePlugin {
             .add_plugins((
                 PhysicsPlugins::default(),
                 LifeRuntimePlugin::default(),
+                InventoryPlugin,
                 CreatureMotionPlugin,
                 ControllerLifecyclePlugin,
                 LocalCoordinateServerPlugin::without_startup_coordinates(),
@@ -208,6 +212,7 @@ impl Plugin for LocalGamePlugin {
                         .before(TransformSystems::Propagate),
                 ),
             );
+        player_inventory::install_player_items(app);
     }
 }
 
@@ -240,19 +245,31 @@ pub(super) fn install_save_terrain(
     world.resource_mut::<LocalTerrain>().root = Some(entity);
 }
 
-pub(super) fn start_local_player(world: &mut World, save_id: LauncherEntryId, login: LocalLogin) {
+pub(super) fn start_local_player(
+    world: &mut World,
+    save_id: LauncherEntryId,
+    login: LocalLogin,
+) -> Result<(), String> {
     let (uuid, name) = match login {
         LocalLogin::Profile { id, name } => (Uuid::from(id), name),
         LocalLogin::Root => (LOCAL_ROOT_UUID, LOCAL_ROOT_NAME.to_owned()),
     };
+    let issuer = player_inventory::reserve_dummy_ids()?;
     load_saved_player_data(save_id, uuid);
-    let id = spawn_player(world, name).expect("allocate a local runtime player ID");
+    let id = spawn_player(world, name)
+        .map_err(|error| format!("Cannot allocate a local Player: {error:?}"))?;
     let owner = world
         .resource::<PlayerRegistry>()
         .player_entity(id)
         .expect("the new player is registered");
+    if let Err(error) = player_inventory::create_player_inventory(world, id, owner, issuer) {
+        world.despawn(owner);
+        world.flush();
+        return Err(format!("Cannot create the local Player inventory: {error}"));
+    }
     create_debug_join_bodies(world, owner);
     world.insert_resource(LocalPlayer { id });
+    Ok(())
 }
 
 fn load_saved_player_data(_save_id: LauncherEntryId, _player_uuid: Uuid) {
@@ -264,6 +281,7 @@ fn stop_local_player(world: &mut World) {
         .remove_resource::<LocalPlayer>()
         .expect("active local player");
     if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.id) {
+        player_inventory::retire_player_inventory(world, entity);
         // Despawning releases controls, unregisters the Player, and retires the debug Bodies.
         world.despawn(entity);
         world.flush();
