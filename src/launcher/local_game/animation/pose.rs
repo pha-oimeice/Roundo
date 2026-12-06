@@ -21,9 +21,15 @@ pub(super) struct PoseGraph {
     ground_axes: [usize; 2], // right, forward (the x and y of the ground direction)
 }
 
+pub(super) enum LocomotionPose<'a> {
+    Idle,
+    Walk(Vec2),
+    Action(&'a str),
+}
+
 pub(super) struct PoseSelection {
     actions: BTreeSet<usize>,
-    ground_direction: Vec2,
+    ground_direction: Option<Vec2>,
 }
 
 struct SkeletalAction {
@@ -297,25 +303,27 @@ impl PoseGraph {
 
     pub(super) fn select(
         &self,
-        locomotion: Option<&str>,
-        ground_direction: Vec2,
+        locomotion: LocomotionPose<'_>,
         additional: &BTreeSet<String>,
     ) -> Result<PoseSelection, String> {
         let mut actions = BTreeSet::new();
         let mut claimed = BTreeMap::new();
-        if ground_direction != Vec2::ZERO {
-            if locomotion.is_some() {
-                return Err(
-                    "Ground movement cannot be combined with another locomotion pose.".into(),
-                );
+        let (base_action, ground_direction) = match locomotion {
+            LocomotionPose::Idle => (None, None),
+            LocomotionPose::Action(name) => (Some(name), None),
+            LocomotionPose::Walk(direction) => {
+                if !direction.is_finite() || direction == Vec2::ZERO {
+                    return Err("Ground movement requires a finite, nonzero direction.".into());
+                }
+                actions.extend(self.ground_axes);
+                // The two axes blend as one locomotion pose and reserve the same joints.
+                for joint in &self.actions[self.ground_axes[0]].joints {
+                    claimed.insert(joint, "ground movement");
+                }
+                (None, Some(direction))
             }
-            actions.extend(self.ground_axes);
-            // The two axes blend as one locomotion pose and reserve the same joints.
-            for joint in &self.actions[self.ground_axes[0]].joints {
-                claimed.insert(joint, "ground movement");
-            }
-        }
-        for name in locomotion
+        };
+        for name in base_action
             .into_iter()
             .chain(additional.iter().map(String::as_str))
         {
@@ -533,12 +541,12 @@ impl PoseBlend {
             actions: selected,
             ground_direction,
         } = selection;
-        let mut ground_weights = ground_direction.abs();
-        if ground_weights != Vec2::ZERO {
+        let ground_weights = ground_direction.map_or(Vec2::ZERO, |direction| {
+            self.ground_direction = direction;
             // Both projections contribute to a single pose with a total weight of one.
-            ground_weights /= ground_weights.element_sum();
-            self.ground_direction = ground_direction;
-        }
+            let weights = direction.abs();
+            weights / weights.element_sum()
+        });
         if self.weights.is_empty() {
             self.weights.resize(graph.actions.len(), 0.0);
             self.start.resize(graph.actions.len(), 0.0);

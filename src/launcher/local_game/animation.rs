@@ -15,7 +15,7 @@ use roundo_infrastructure::user_config::{
 use std::{collections::BTreeSet, f32::consts::FRAC_PI_2, sync::Arc, time::Duration};
 
 mod pose;
-use pose::{PoseBlend, PoseGraph};
+use pose::{LocomotionPose, PoseBlend, PoseGraph};
 
 use super::{
     LocalCharacter, LocalControl,
@@ -24,13 +24,55 @@ use super::{
 };
 use crate::launcher::config_store::ClientConfigStore;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum MotionPose {
-    Grounded,
-    JumpWindup,
-    #[default]
+#[derive(Clone, Copy)]
+enum SustainedPose {
+    Idle,
+    Walk,
     Airborne,
+    CrouchIdle,
+    CrouchMove,
+}
+
+#[derive(Clone, Copy)]
+enum MotionPose {
+    Sustained(SustainedPose),
+    JumpWindup,
     Land,
+}
+
+impl Default for MotionPose {
+    fn default() -> Self {
+        Self::Sustained(SustainedPose::Airborne)
+    }
+}
+
+impl MotionPose {
+    fn sample(
+        locomotion: LocomotionState,
+        phase: GroundActionPhase,
+        moving: bool,
+        crouched: bool,
+    ) -> Self {
+        // Re-select sustained poses from committed motion on every sample, not from clip time.
+        if crouched {
+            let pose = if locomotion == LocomotionState::Grounded && moving {
+                SustainedPose::CrouchMove
+            } else {
+                SustainedPose::CrouchIdle
+            };
+            return Self::Sustained(pose);
+        }
+        match (locomotion, phase) {
+            (LocomotionState::Floating, _) => Self::Sustained(SustainedPose::Airborne),
+            (LocomotionState::Grounded, GroundActionPhase::JumpWindup(_)) => Self::JumpWindup,
+            (LocomotionState::Grounded, GroundActionPhase::LandRecovery(_)) => Self::Land,
+            (LocomotionState::Grounded, GroundActionPhase::Idle) => Self::Sustained(if moving {
+                SustainedPose::Walk
+            } else {
+                SustainedPose::Idle
+            }),
+        }
+    }
 }
 
 #[derive(Component, Default)]
@@ -44,10 +86,26 @@ pub(super) struct CharacterAnimationMotion {
 }
 
 impl CharacterAnimationMotion {
+    fn locomotion_pose<'a>(
+        &self,
+        facing: Quat,
+        config: &'a ClientCharacterAnimationConfig,
+    ) -> LocomotionPose<'a> {
+        let action = match self.pose {
+            MotionPose::Sustained(SustainedPose::Idle) => return LocomotionPose::Idle,
+            MotionPose::Sustained(SustainedPose::Walk) => {
+                return LocomotionPose::Walk(self.ground_direction(facing));
+            }
+            MotionPose::Sustained(SustainedPose::Airborne) => &config.airborne,
+            MotionPose::Sustained(SustainedPose::CrouchIdle) => &config.crouch_idle,
+            MotionPose::Sustained(SustainedPose::CrouchMove) => &config.crouch_move,
+            MotionPose::JumpWindup => &config.jump_start,
+            MotionPose::Land => &config.land,
+        };
+        LocomotionPose::Action(action)
+    }
+
     fn ground_direction(&self, facing: Quat) -> Vec2 {
-        if self.plane_velocity.length_squared() <= f32::EPSILON {
-            return Vec2::ZERO;
-        }
         let to_body = self.world_to_body * facing;
         let turn_right = |axis: Vec2| Vec2::new(-axis.y, axis.x);
         let forward = (to_body * Vec3::NEG_Z).xz();
@@ -87,21 +145,24 @@ pub(super) fn sample_character_motion(
             &GroundActions,
             &KinematicVelocity,
             &BodyOrientation,
+            &Crouch,
             &mut CharacterAnimationMotion,
         ),
         With<LocalCharacter>,
     >,
 ) {
-    for (locomotion, actions, velocity, orientation, mut motion) in &mut characters {
+    for (locomotion, actions, velocity, orientation, crouch, mut motion) in &mut characters {
         // The solver supplies the velocity and locomotion plane; torso yaw is visual only.
-        motion.world_to_body = orientation.0.inverse();
-        motion.plane_velocity = (motion.world_to_body * velocity.0).xz();
-        motion.pose = match (*locomotion, actions.phase) {
-            (LocomotionState::Floating, _) => MotionPose::Airborne,
-            (LocomotionState::Grounded, GroundActionPhase::JumpWindup(_)) => MotionPose::JumpWindup,
-            (LocomotionState::Grounded, GroundActionPhase::LandRecovery(_)) => MotionPose::Land,
-            (LocomotionState::Grounded, GroundActionPhase::Idle) => MotionPose::Grounded,
-        };
+        let world_to_body = orientation.0.inverse();
+        let plane_velocity = (world_to_body * velocity.0).xz();
+        motion.world_to_body = world_to_body;
+        motion.plane_velocity = plane_velocity;
+        motion.pose = MotionPose::sample(
+            *locomotion,
+            actions.phase,
+            plane_velocity.length_squared() > f32::EPSILON,
+            crouch.active,
+        );
     }
 }
 
@@ -117,17 +178,6 @@ impl CharacterAnimationGraph {
         graphs: &mut Assets<AnimationGraph>,
     ) -> Result<Self, String> {
         PoseGraph::build(model, scene, config, clips, graphs).map(|graph| Self(Arc::new(graph)))
-    }
-}
-
-impl MotionPose {
-    fn action(self, config: &ClientCharacterAnimationConfig) -> Option<&str> {
-        match self {
-            Self::Grounded => None,
-            Self::JumpWindup => Some(&config.jump_start),
-            Self::Airborne => Some(&config.airborne),
-            Self::Land => Some(&config.land),
-        }
     }
 }
 
@@ -376,43 +426,32 @@ pub(super) fn play_character_motion(
             playback.one_shot = None;
             resume_from_one_shot = true;
         }
-        let crouch_changed = playback.crouched != crouch.active;
+        let crouched = matches!(
+            motion.pose,
+            MotionPose::Sustained(SustainedPose::CrouchIdle | SustainedPose::CrouchMove)
+        );
+        let crouch_changed = playback.crouched != crouched;
         if crouch_changed {
             // Discard the taller pose on entry; it cannot blend under the low ceiling.
             player.stop_all();
             playback.blend = PoseBlend::default();
-            playback.crouched = crouch.active;
+            playback.crouched = crouched;
         }
-        let pose = motion.pose;
-        let (action, direction) = if crouch.active {
+        if crouched {
             // The authored crouch clips are normalized to a one-unit envelope.
             playback.height_scale = aabb.size().y;
-            let action = if pose != MotionPose::Airborne
-                && motion.plane_velocity.length_squared() > f32::EPSILON
-            {
-                &settings.crouch_move
-            } else {
-                &settings.crouch_idle
-            };
-            (Some(action.as_str()), Vec2::ZERO)
-        } else {
-            let direction = if pose == MotionPose::Grounded {
-                motion.ground_direction(facing)
-            } else {
-                Vec2::ZERO
-            };
-            (pose.action(settings), direction)
-        };
-        let selection = playback
-            .graph
-            .select(action, direction, &motion.additional_actions)?;
+        }
+        let selection = playback.graph.select(
+            motion.locomotion_pose(facing, settings),
+            &motion.additional_actions,
+        )?;
         playback.blend.update(
             &playback.graph,
             &mut player,
             selection,
             delta,
             settings.transition_seconds,
-            crouch.active && (crouch_changed || resume_from_one_shot),
+            crouched && (crouch_changed || resume_from_one_shot),
         );
     }
     Ok(())
