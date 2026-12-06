@@ -2,7 +2,10 @@ use crate::{
     FrozenCatalogue, ItemDataError, ItemDataKey, ItemSchema, ItemTypeData, SpecializedData,
 };
 use roundo_inventory::ItemId;
-use std::{any::Any, collections::HashMap};
+use std::{
+    any::{Any, TypeId},
+    collections::HashMap,
+};
 
 /// Frozen typed item data store associated with globally meaningful item IDs.
 pub struct ItemDataStore {
@@ -87,11 +90,34 @@ impl ItemDataStore {
         if !value.validate() {
             return Err(ItemDataError::InvalidPayload);
         }
+        self.insert_specialized(record.type_id, item, value);
+        Ok(())
+    }
+
+    pub(crate) fn set_specialized_batch<T: SpecializedData>(
+        &mut self,
+        schema: ItemSchema<T>,
+        updates: impl IntoIterator<Item = (ItemId, T)>,
+    ) -> Result<(), ItemDataError> {
+        let record = self.catalogue.validate_schema(schema)?;
+        let mut prepared = Vec::new();
+        for (item, value) in updates {
+            if !value.validate() {
+                return Err(ItemDataError::InvalidPayload);
+            }
+            prepared.push((item, value));
+        }
+        for (item, value) in prepared {
+            self.insert_specialized(record.type_id, item, value);
+        }
+        Ok(())
+    }
+
+    fn insert_specialized<T: SpecializedData>(&mut self, source: TypeId, item: ItemId, value: T) {
         self.specialized
             .entry(item)
             .or_default()
-            .insert(record.type_id, Box::new(value));
-        Ok(())
+            .insert(source, Box::new(value));
     }
 
     /// Removes only this registered source; absence is unchanged and returns false.

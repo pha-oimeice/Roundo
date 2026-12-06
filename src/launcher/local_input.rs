@@ -26,12 +26,14 @@ pub(super) enum Function {
     Inventory,
     InventoryPan,
     InventoryMoveItem,
+    InventoryInspect,
+    InventoryContext,
     DebugOverlay,
     CycleView,
 }
 
 impl Function {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 18] = [
         Self::Left,
         Self::Right,
         Self::Forward,
@@ -46,6 +48,8 @@ impl Function {
         Self::Inventory,
         Self::InventoryPan,
         Self::InventoryMoveItem,
+        Self::InventoryInspect,
+        Self::InventoryContext,
         Self::DebugOverlay,
         Self::CycleView,
     ];
@@ -66,9 +70,20 @@ impl Function {
             Self::Inventory => "roundo.inventory",
             Self::InventoryPan => "roundo.inventory-pan",
             Self::InventoryMoveItem => "roundo.inventory-move-item",
+            Self::InventoryInspect => "roundo.inventory-inspect",
+            Self::InventoryContext => "roundo.inventory-context",
             Self::DebugOverlay => "roundo.debug-overlay",
             Self::CycleView => "roundo.cycle-view",
         }
+    }
+
+    pub(super) fn matches_inventory_button(
+        self,
+        settings: &ClientSettingsConfig,
+        button: PointerButton,
+    ) -> bool {
+        self.bound_keys(settings)
+            .any(|key| inventory_pointer_button(key) == Some(button))
     }
 
     pub(super) fn bound_keys(
@@ -84,10 +99,10 @@ impl Function {
     }
 }
 
-pub(super) fn inventory_drag_button(key: ClientInputKey) -> Option<PointerButton> {
-    // Secondary is reserved for Back; Bevy picking does not emit drag events for extra buttons.
+fn inventory_pointer_button(key: ClientInputKey) -> Option<PointerButton> {
     match key {
         ClientInputKey::MouseLeft => Some(PointerButton::Primary),
+        ClientInputKey::MouseRight => Some(PointerButton::Secondary),
         ClientInputKey::MouseMiddle => Some(PointerButton::Middle),
         _ => None,
     }
@@ -107,10 +122,16 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
             .get(&edge.slot)
             .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
         for name in &slot.functions {
-            let valid = if name == Function::InventoryPan.name()
-                || name == Function::InventoryMoveItem.name()
+            let valid = if [
+                Function::InventoryPan,
+                Function::InventoryMoveItem,
+                Function::InventoryInspect,
+                Function::InventoryContext,
+            ]
+            .into_iter()
+            .any(|function| function.name() == name)
             {
-                inventory_drag_button(edge.key).is_some()
+                inventory_pointer_button(edge.key).is_some()
             } else {
                 (name == LOOK_FUNCTION) == (edge.key == ClientInputKey::MouseMotion)
             };
@@ -119,6 +140,21 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
                     "Input `{}` in slot `{}` is not valid for function `{name}`",
                     physical_binding(edge.key),
                     edge.slot,
+                ));
+            }
+        }
+    }
+    for key in Function::InventoryContext.bound_keys(settings) {
+        for function in [
+            Function::InventoryPan,
+            Function::InventoryMoveItem,
+            Function::InventoryInspect,
+        ] {
+            if function.bound_keys(settings).any(|other| other == key) {
+                return Err(format!(
+                    "Input `{}` cannot bind both Inventory Context and `{}`",
+                    physical_binding(key),
+                    function.name(),
                 ));
             }
         }
@@ -160,6 +196,8 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             | Function::Inventory
             | Function::InventoryPan
             | Function::InventoryMoveItem
+            | Function::InventoryInspect
+            | Function::InventoryContext
             | Function::DebugOverlay
             | Function::CycleView => {}
         }
@@ -299,6 +337,8 @@ pub(super) fn sample_actions(
                 | Function::Inventory
                 | Function::InventoryPan
                 | Function::InventoryMoveItem
+                | Function::InventoryInspect
+                | Function::InventoryContext
                 | Function::DebugOverlay
                 | Function::CycleView => unreachable!("not a character digital action"),
             }

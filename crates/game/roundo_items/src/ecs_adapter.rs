@@ -282,6 +282,29 @@ impl ItemReads<'_, '_> {
     }
 }
 
+fn authorized_modify<R>(
+    authority: &ItemRuntimeAuthority,
+    item: ItemId,
+    access: &ItemModifyAccess,
+    operation: impl FnOnce() -> Result<R, ItemAccessError>,
+) -> Result<R, ItemAccessError> {
+    let owner = authority
+        .owners
+        .get(&item)
+        .ok_or(ItemAccessError::UnknownItem)?;
+    owner
+        .protect(|scope| {
+            scope.with_modify_permission(&access.0, |evidence| {
+                if evidence.resource_id() != owner.id() {
+                    return Err(ItemAccessError::Access(AccessError::ResourceMismatch));
+                }
+                operation()
+            })
+        })
+        .map_err(ItemAccessError::Access)?
+        .map_err(ItemAccessError::Access)?
+}
+
 /// Recipient modification capability; reading additionally requires a Read grant.
 #[derive(SystemParam)]
 pub struct ItemWrites<'w, 's> {
@@ -393,25 +416,37 @@ impl ItemWrites<'_, '_> {
         value: T,
     ) -> Result<(), ItemAccessError> {
         check_world(*self.world, &self.data, &self.authority)?;
-        let owner = self
-            .authority
-            .owners
-            .get(&item)
-            .ok_or(ItemAccessError::UnknownItem)?;
-        owner
-            .protect(|scope| {
-                scope.with_modify_permission(&access.0, |evidence| {
-                    if evidence.resource_id() != owner.id() {
-                        return Err(ItemAccessError::Access(AccessError::ResourceMismatch));
-                    }
-                    self.data
-                        .store
-                        .set_specialized(schema, item, value)
-                        .map_err(ItemAccessError::Data)
-                })
-            })
-            .map_err(ItemAccessError::Access)?
-            .map_err(ItemAccessError::Access)?
+        authorized_modify(&self.authority, item, access, || {
+            self.data
+                .store
+                .set_specialized(schema, item, value)
+                .map_err(ItemAccessError::Data)
+        })
+    }
+
+    /// Replaces one registered source for the given unique item IDs as one commit.
+    /// Checks every exact Modify grant and payload before changing any source.
+    /// A returned error leaves every source unchanged; panic and payload
+    /// destructor side effects are outside this guarantee.
+    pub fn set_specialized_batch<T: SpecializedData>(
+        &mut self,
+        schema: ItemSchema<T>,
+        updates: HashMap<ItemId, (&ItemModifyAccess, T)>,
+    ) -> Result<(), ItemAccessError> {
+        check_world(*self.world, &self.data, &self.authority)?;
+        // The borrowed, private ECS authority owns every target. Revoking a
+        // grant or destroying a target needs exclusive access to that resource,
+        // which is excluded through the entire check and commit.
+        for (&item, (access, _)) in &updates {
+            authorized_modify(&self.authority, item, access, || Ok(()))?;
+        }
+        self.data
+            .store
+            .set_specialized_batch(
+                schema,
+                updates.into_iter().map(|(item, (_, value))| (item, value)),
+            )
+            .map_err(ItemAccessError::Data)
     }
 }
 

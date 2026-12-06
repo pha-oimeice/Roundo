@@ -21,6 +21,7 @@ use super::{
     back_from_launcher_panel,
     controls::{ControlsCapture, ControlsState},
     game_debug::DebugOverlay,
+    inventory::{GridView, InventoryPointer, InventoryPointerRouting},
 };
 
 pub(super) struct MenuNavigationPlugin;
@@ -41,6 +42,7 @@ impl Plugin for MenuNavigationPlugin {
                     .chain()
                     .after(InputSystems)
                     .after(PickingSystems::Hover)
+                    .after(InventoryPointerRouting)
                     .after(sync_configured_bindings)
                     .before(EnhancedInputSystems::Update)
                     .before(InputFocusSystems::Dispatch),
@@ -130,6 +132,7 @@ fn sync_shortcut_gates(
     controls: Res<ControlsState>,
     window: Single<&Window, With<PrimaryWindow>>,
     hover: Res<HoverMap>,
+    inventory_pointer: Res<InventoryPointer>,
     ui: Query<(), With<Node>>,
     shortcuts: Query<&Shortcut>,
     mut gates: Query<(&Binding, &BindingOf, &mut ShortcutGate)>,
@@ -148,7 +151,8 @@ fn sync_shortcut_gates(
             || (shortcut.configurable_function().is_some() && !game_shortcuts)
             || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
             || (matches!(shortcut, Shortcut::Inventory) && *control == LocalControl::PauseMenu)
-            || (*binding == MouseButton::Left.into() && primary_on_ui);
+            || (*binding == MouseButton::Left.into() && primary_on_ui)
+            || (*binding == MouseButton::Right.into() && inventory_pointer.secondary_claimed);
         // Keep evaluating Press on blocked bindings so a held click cannot fire
         // later just because its pointer moved off the widget.
         if gate.blocked != blocked {
@@ -190,6 +194,7 @@ fn route_shortcuts(
     mut back: ResMut<MenuBack>,
     overlay: Option<Single<&mut DebugOverlay>>,
     view: Option<Single<(&ChildOf, &mut LocalView)>>,
+    inventory_view: Option<Single<&mut GridView>>,
     gaze: Query<&GazeOrientation>,
     controls: Res<ControlsState>,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -228,6 +233,12 @@ fn route_shortcuts(
     if debug_overlay {
         let mut overlay = overlay.expect("in-game debug overlay").into_inner();
         overlay.enabled = !overlay.enabled;
+    }
+    if (escape || secondary)
+        && control.inventory_open()
+        && inventory_view.is_some_and(|mut view| view.back())
+    {
+        return;
     }
     if *control == LocalControl::Playing {
         if escape || !window.focused {
@@ -272,9 +283,22 @@ fn route_shortcuts(
 }
 
 fn reserve_secondary_click(
+    control: Res<LocalControl>,
     mut pointer_inputs: ResMut<Messages<PointerInput>>,
+    mut inventory: ResMut<InventoryPointer>,
     mut cursor: Local<MessageCursor<PointerInput>>,
 ) {
+    inventory.inputs.clear();
+    inventory.secondary_claimed = false;
+    if control.inventory_open() {
+        inventory.inputs.extend(
+            cursor
+                .clone()
+                .read(&pointer_inputs)
+                .filter(|input| input.pointer_id == PointerId::Mouse)
+                .cloned(),
+        );
+    }
     let is_mouse_secondary = |input: &PointerInput| {
         input.pointer_id == PointerId::Mouse
             && matches!(
@@ -284,7 +308,8 @@ fn reserve_secondary_click(
             )
     };
     if cursor.clone().read(&pointer_inputs).any(is_mouse_secondary) {
-        // Leave the device input for Enhanced Input and rebinding; only filter picking.
+        // Inventory has its own copy of the ordered stream. Elsewhere secondary
+        // remains Back, so do not deliver it to picking widgets.
         let inputs: Vec<_> = cursor
             .read(&pointer_inputs)
             .filter(|input| !is_mouse_secondary(input))
