@@ -7,7 +7,7 @@ use bevy::{
         pointer::{PointerButton, PointerId},
     },
     prelude::*,
-    ui::{LayoutConfig, UiTransform, Val2},
+    ui::LayoutConfig,
     window::PrimaryWindow,
 };
 
@@ -133,14 +133,13 @@ fn spawn_inventory(mut commands: Commands) {
             Node {
                 display: Display::None,
                 position_type: PositionType::Absolute,
-                left: MENU_PANEL_INSET,
-                top: percent(50),
+                right: MENU_PANEL_INSET,
+                top: MENU_PANEL_INSET,
                 width: side,
                 height: side,
                 overflow: Overflow::clip(),
                 ..Default::default()
             },
-            UiTransform::from_translation(Val2::percent(0, -50)),
             LayoutConfig {
                 use_rounding: false,
             },
@@ -192,7 +191,7 @@ fn sync_inventory(
     viewport: Single<(&mut GridView, &mut Node, &mut Visibility, &ComputedNode)>,
     mut cursor: ResMut<CursorMotion>,
 ) {
-    let show = *control == LocalControl::Inventory;
+    let show = control.inventory_open();
     let (mut view, mut node, mut visibility, computed) = viewport.into_inner();
     if show != (node.display != Display::None) {
         if show {
@@ -277,10 +276,7 @@ fn start_drag(
     mut view: Single<&mut GridView>,
     inventory: LocalInventory,
 ) {
-    if *control != LocalControl::Inventory
-        || event.pointer.id != PointerId::Mouse
-        || view.drag.is_some()
-    {
+    if !control.inventory_open() || event.pointer.id != PointerId::Mouse || view.drag.is_some() {
         return;
     }
     let matches = |function: Function| {
@@ -325,9 +321,7 @@ fn drag(
     mut inventory: LocalInventory,
 ) {
     let (node, mut view) = view.into_inner();
-    if *control != LocalControl::Inventory
-        || event.pointer.id != PointerId::Mouse
-        || !event.delta.is_finite()
+    if !control.inventory_open() || event.pointer.id != PointerId::Mouse || !event.delta.is_finite()
     {
         return;
     }
@@ -380,7 +374,7 @@ fn zoom(
     mut view: Single<&mut GridView>,
 ) {
     let lines = event.to_lines(&pixels_per_line).y;
-    if *control == LocalControl::Inventory && lines.is_finite() && lines != 0.0 {
+    if control.inventory_open() && lines.is_finite() && lines != 0.0 {
         view.zoom(lines);
         event.propagate(false);
     }

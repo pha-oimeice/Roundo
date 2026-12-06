@@ -32,8 +32,7 @@ pub(super) fn sync_lives(
     font: Res<LauncherFont>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::GameMenu || !menu.open_page.is_some_and(|open| open.page == *page)
-    {
+    if !control.game_menu_open() || !menu.open_page.is_some_and(|open| open.page == *page) {
         return;
     }
 

@@ -112,7 +112,7 @@ fn toggle_section(
 }
 
 fn is_open(control: LocalControl, menu: &GameMenu, page: Entity) -> bool {
-    control == LocalControl::GameMenu && menu.open_page.is_some_and(|open| open.page == page)
+    control.game_menu_open() && menu.open_page.is_some_and(|open| open.page == page)
 }
 
 fn model_entry_scene(font: Handle<Font>, id: String, name: String) -> impl Scene {

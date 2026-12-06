@@ -59,7 +59,7 @@ pub(super) fn sync_owned_bodies(
     font: Res<LauncherFont>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::GameMenu {
+    if !control.game_menu_open() {
         return;
     }
 

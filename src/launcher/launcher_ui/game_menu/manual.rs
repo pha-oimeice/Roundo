@@ -224,8 +224,7 @@ fn sync_manual(
     mut displayed: Local<Option<(Entity, Detail)>>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::GameMenu || !menu.open_page.is_some_and(|open| open.page == *page)
-    {
+    if !control.game_menu_open() || !menu.open_page.is_some_and(|open| open.page == *page) {
         return;
     }
     if !(menu.is_changed() || search.is_changed() || state.is_changed()) {

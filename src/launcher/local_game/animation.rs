@@ -403,7 +403,7 @@ pub(super) fn play_character_motion(
         if let Some(shot) = &playback.one_shot {
             match shot.kind {
                 OneShotKind::Preview { normalized_crouch }
-                    if *control == LocalControl::GameMenu
+                    if control.game_menu_open()
                         && !player
                             .animation(shot.node)
                             .expect("preview animation is playing")

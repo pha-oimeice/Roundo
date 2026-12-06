@@ -77,8 +77,26 @@ pub(super) enum LocalControl {
     Loading,
     Playing,
     PauseMenu,
-    GameMenu,
+    GameMenu {
+        inventory_open: bool,
+    },
     Inventory,
+}
+
+impl LocalControl {
+    pub(super) fn game_menu_open(self) -> bool {
+        matches!(self, Self::GameMenu { .. })
+    }
+
+    pub(super) fn inventory_open(self) -> bool {
+        matches!(
+            self,
+            Self::Inventory
+                | Self::GameMenu {
+                    inventory_open: true
+                }
+        )
+    }
 }
 
 #[derive(Resource)]

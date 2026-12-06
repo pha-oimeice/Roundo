@@ -90,6 +90,8 @@ fn spawn_game_menu(
     commands
         .spawn_scene(bsn! {
             @menu_rail::overlay_scene(side)
+            // Keep the concept pages usable if a narrow window brings them over Inventory.
+            ZIndex(1)
             GameMenu
             Children [
                 // The rail stacks above the page so its hover labels stay visible.
@@ -203,7 +205,7 @@ fn open_page(
     mut menu: Single<&mut GameMenu>,
     mut pages: Query<(Entity, &mut Node, &mut Visibility), With<GameMenuPage>>,
 ) {
-    if *control != LocalControl::GameMenu {
+    if !control.game_menu_open() {
         return;
     }
     let page = buttons.get(event.entity).expect("game menu page button").0;
@@ -224,7 +226,10 @@ fn back_from_game_menu(
     mut pages: Query<(&mut Node, &mut Visibility), With<GameMenuPage>>,
     mut focus: ResMut<InputFocus>,
 ) {
-    if !back.0 || *control != LocalControl::GameMenu {
+    let LocalControl::GameMenu { inventory_open } = *control else {
+        return;
+    };
+    if !back.0 {
         return;
     }
     if let Some(open) = menu.open_page.take() {
@@ -232,7 +237,11 @@ fn back_from_game_menu(
         show_node(&mut node, &mut visibility, false);
         focus.set(open.opener, FocusCause::Auto);
     } else {
-        *control = LocalControl::Playing;
+        *control = if inventory_open {
+            LocalControl::Inventory
+        } else {
+            LocalControl::Playing
+        };
     }
 }
 
@@ -243,7 +252,7 @@ fn sync_game_menu(
     mut focus: ResMut<InputFocus>,
     mut cursor: ResMut<CursorMotion>,
 ) {
-    let show = *control == LocalControl::GameMenu;
+    let show = control.game_menu_open();
     let (mut node, mut visibility) = menu.into_inner();
     if show == (node.display != Display::None) {
         return;
@@ -251,9 +260,13 @@ fn sync_game_menu(
     show_node(&mut node, &mut visibility, show);
     if show {
         focus.set(*avatar, FocusCause::Auto);
-        cursor.slide_to(*avatar);
+        if !control.inventory_open() {
+            cursor.slide_to(*avatar);
+        }
     } else {
         focus.clear();
-        cursor.recenter();
+        if *control == LocalControl::Playing {
+            cursor.recenter();
+        }
     }
 }

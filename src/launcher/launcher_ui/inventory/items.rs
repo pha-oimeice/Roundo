@@ -70,7 +70,7 @@ pub(super) fn render_items(
     mut last_error: Local<Option<String>>,
     mut commands: Commands,
 ) {
-    if *control != LocalControl::Inventory {
+    if !control.inventory_open() {
         *last_error = None;
         return;
     }

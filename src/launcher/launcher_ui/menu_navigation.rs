@@ -147,8 +147,7 @@ fn sync_shortcut_gates(
         let blocked = !window.focused
             || (shortcut.configurable_function().is_some() && !game_shortcuts)
             || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
-            || (matches!(shortcut, Shortcut::Inventory)
-                && !matches!(*control, LocalControl::Playing | LocalControl::Inventory))
+            || (matches!(shortcut, Shortcut::Inventory) && *control == LocalControl::PauseMenu)
             || (*binding == MouseButton::Left.into() && primary_on_ui);
         // Keep evaluating Press on blocked bindings so a held click cannot fire
         // later just because its pointer moved off the widget.
@@ -234,7 +233,9 @@ fn route_shortcuts(
         if escape || !window.focused {
             *control = LocalControl::PauseMenu;
         } else if game_menu {
-            *control = LocalControl::GameMenu;
+            *control = LocalControl::GameMenu {
+                inventory_open: inventory,
+            };
         } else if inventory {
             *control = LocalControl::Inventory;
         } else if cycle_view {
@@ -246,8 +247,24 @@ fn route_shortcuts(
             );
         }
     } else if *control == LocalControl::Inventory {
-        if inventory || escape || game_menu || secondary {
+        if escape || secondary || inventory {
             *control = LocalControl::Playing;
+        } else if game_menu {
+            *control = LocalControl::GameMenu {
+                inventory_open: true,
+            };
+        }
+    } else if let LocalControl::GameMenu { inventory_open } = *control {
+        if (escape || secondary) && inventory_open {
+            *control = LocalControl::GameMenu {
+                inventory_open: false,
+            };
+        } else if escape || secondary || game_menu {
+            back.0 = true;
+        } else if inventory {
+            *control = LocalControl::GameMenu {
+                inventory_open: !inventory_open,
+            };
         }
     } else {
         back.0 = escape || game_menu || secondary;
