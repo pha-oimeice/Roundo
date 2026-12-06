@@ -61,10 +61,6 @@ clip = "Crouch_Fwd_Normalized"
 joint_set = "full_body"
 looping = true
 
-[dash]
-distance = 2.0
-duration_seconds = 0.25
-
 [crouch]
 height = 0.9
 

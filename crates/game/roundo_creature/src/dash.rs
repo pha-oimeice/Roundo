@@ -1,25 +1,24 @@
 use crate::CreatureMotionError;
 use bevy::prelude::{Component, Dir3, Entity, EntityEvent, Vec3};
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 /// Dash capability and its execution-local state. Presses during a dash are discarded.
 #[derive(Component)]
 pub struct Dash {
-    speed: f32,
-    duration: Duration,
+    distance_per_tick: f32,
+    active_ticks: NonZeroU32,
     requested: bool,
-    pub(crate) active: Option<ActiveDash>,
+    active: Option<ActiveDash>,
 }
 
-pub(crate) struct ActiveDash {
+struct ActiveDash {
     direction: Dir3,
-    remaining: Duration,
+    remaining_ticks: u32,
 }
 
 pub(crate) struct DashStep {
     pub velocity: Vec3,
     pub starts_dash: Option<DashStarted>,
-    pub finished: bool,
 }
 
 /// The motion solver accepted a dash and committed its first step.
@@ -30,15 +29,21 @@ pub struct DashStarted {
     pub duration: Duration,
 }
 
+/// The motion solver committed the last dash step or stopped at an obstacle.
+#[derive(EntityEvent)]
+pub struct DashEnded {
+    pub entity: Entity,
+}
+
 impl Dash {
-    pub fn new(distance: f32, duration: Duration) -> Result<Self, CreatureMotionError> {
-        let speed = distance / duration.as_secs_f32();
-        if !speed.is_finite() || speed <= 0.0 {
+    pub fn new(distance: f32, active_ticks: NonZeroU32) -> Result<Self, CreatureMotionError> {
+        let distance_per_tick = distance / active_ticks.get() as f32;
+        if !distance_per_tick.is_finite() || distance_per_tick <= 0.0 {
             return Err(CreatureMotionError::InvalidValue);
         }
         Ok(Self {
-            speed,
-            duration,
+            distance_per_tick,
+            active_ticks,
             requested: false,
             active: None,
         })
@@ -50,8 +55,9 @@ impl Dash {
         }
     }
 
-    pub fn sweep_distance_bound(&self, dt: Duration) -> f32 {
-        self.speed * dt.min(self.duration).as_secs_f32()
+    /// Bounds the displacement of any one dash motion step.
+    pub fn sweep_distance_bound(&self) -> f32 {
+        self.distance_per_tick
     }
 
     pub(crate) fn needs_support_probe(&self) -> bool {
@@ -62,36 +68,55 @@ impl Dash {
         &mut self,
         entity: Entity,
         dt: Duration,
+        allow_start: bool,
         choose_direction: impl FnOnce() -> Dir3,
     ) -> Option<DashStep> {
         let requested = std::mem::take(&mut self.requested);
         let (dash, starts_dash) = if let Some(dash) = &mut self.active {
             (dash, None)
-        } else if requested {
+        } else if requested && allow_start {
             let direction = choose_direction();
             let dash = self.active.insert(ActiveDash {
                 direction,
-                remaining: self.duration,
+                remaining_ticks: self.active_ticks.get(),
             });
             (
                 dash,
                 Some(DashStarted {
                     entity,
                     direction,
-                    duration: self.duration,
+                    duration: dt
+                        .checked_mul(self.active_ticks.get())
+                        .expect("valid dash duration"),
                 }),
             )
         } else {
             return None;
         };
-        let step_duration = dt.min(dash.remaining);
-        dash.remaining -= step_duration;
-        let finished = dash.remaining.is_zero();
+        let speed = self.distance_per_tick / dt.as_secs_f32();
+        assert!(
+            speed.is_finite() && speed > 0.0,
+            "invalid dash speed for this fixed step"
+        );
+        dash.remaining_ticks -= 1;
         Some(DashStep {
-            velocity: *dash.direction
-                * (self.speed * (step_duration.as_secs_f32() / dt.as_secs_f32())),
+            velocity: *dash.direction * speed,
             starts_dash,
-            finished,
         })
+    }
+
+    /// Completes the current step after collision resolution. A blocked step
+    /// ends the dash even if more active ticks had been configured.
+    pub(crate) fn commit_step(&mut self, entity: Entity, blocked: bool) -> Option<DashEnded> {
+        let dash = self
+            .active
+            .as_ref()
+            .expect("committed dash step was started");
+        if blocked || dash.remaining_ticks == 0 {
+            self.active = None;
+            Some(DashEnded { entity })
+        } else {
+            None
+        }
     }
 }

@@ -19,6 +19,7 @@ pub use execution_policy::{FactoryMotionPolicy, FactoryMotionReadiness, JumpInpu
 mod formula;
 mod gaze_state;
 pub use gaze_state::GazeCommandState;
+mod ground_action;
 mod life;
 mod plugin;
 mod prototypes;
@@ -47,9 +48,10 @@ pub use command_data::{
     CreatureObservation, GazeCommandEvent, MovementCommandState,
 };
 pub use crouch::Crouch;
-pub use dash::{Dash, DashStarted};
+pub use dash::{Dash, DashEnded, DashStarted};
 pub use discrete_command::{JumpCommandEvent, OneTickCommandBudget, horizontal_movement_command};
 pub use environment::EnvironmentSample;
+pub use ground_action::{GroundActionPhase, GroundActions};
 pub use life::{BodyInstanceIds, ExecutionBodyId, IntentBodyId, RecordBodyId};
 pub use plugin::{
     CommittedFactoryMotion, CreatureLifeSet, CreatureMotionPlugin, CreatureMotionSet,

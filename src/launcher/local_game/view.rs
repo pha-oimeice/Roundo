@@ -7,7 +7,7 @@ use avian3d::{
 use bevy::{camera::CameraProjection, prelude::*};
 use roundo_creature::{
     AabbDimensions, ContactTolerance, CreatureViewpoint, Crouch, Dash, GazeAction, GazeOrientation,
-    LocalMovementView, MovementAction,
+    GroundActions, LocalMovementView, MovementAction,
 };
 use roundo_infrastructure::user_config::ClientHeadLookConfig;
 use roundo_local_coordinate::VoxelRaycaster;
@@ -214,6 +214,7 @@ pub(super) fn project_intent(
                 &mut MovementAction,
                 &mut Crouch,
                 &mut Dash,
+                &mut GroundActions,
                 &mut GazeAction,
                 &mut LocalMovementView,
             ),
@@ -231,10 +232,13 @@ pub(super) fn project_intent(
         mut movement,
         mut crouch,
         mut dash,
+        mut ground_actions,
         mut look,
         mut movement_view,
     ) = character.into_inner();
     let dash_requested = std::mem::take(&mut intent.dash_pending);
+    let jump_requested = std::mem::take(&mut intent.jump_pending);
+    ground_actions.jump_requested = false;
     if !terrain.ready_for_motion {
         return;
     }
@@ -245,8 +249,9 @@ pub(super) fn project_intent(
         movement_view.0 = None;
         return;
     }
-    let axis = intent.take_movement();
+    let axis = intent.movement.clamp_length_max(1.0);
     *movement = MovementAction::new(axis.to_array()).expect("validated local movement axis");
+    ground_actions.jump_requested = jump_requested;
     if dash_requested {
         dash.request();
     }

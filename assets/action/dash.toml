@@ -1,0 +1,7 @@
+# Travel distance without collision; a blocking hit can end the action early.
+distance = 2.0
+
+[timing]
+windup_ticks = 0
+active_ticks = 16
+recovery_ticks = 0

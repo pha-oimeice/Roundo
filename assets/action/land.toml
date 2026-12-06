@@ -1,0 +1,5 @@
+# Ground contact has already committed when the landing recovery starts.
+[timing]
+windup_ticks = 0
+active_ticks = 0
+recovery_ticks = 8

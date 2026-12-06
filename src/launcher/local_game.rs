@@ -14,11 +14,12 @@ use roundo_contracts::PlayerId;
 use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
     ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, Crouch, Dash, EnvironmentSample,
-    GroundLocomotion, KinematicVelocity, LocalMovementView, TestExecutionBodyPrototype,
+    GroundActions, GroundLocomotion, KinematicVelocity, LocalMovementView,
+    TestExecutionBodyPrototype,
 };
 use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
-    user_config::{LauncherEntryId, LocalTerrainAlgorithm},
+    user_config::{CharacterActionConfig, LauncherEntryId, LocalTerrainAlgorithm},
 };
 use roundo_life::{LifeInstances, LifeRuntimePlugin};
 use roundo_local_coordinate::{
@@ -46,7 +47,7 @@ mod model;
 mod view;
 pub(super) use animation::AvatarAnimationPreview;
 use animation::{
-    CharacterAnimationMotion, apply_character_look, on_dash, on_ground_jump, play_character_motion,
+    CharacterAnimationMotion, apply_character_look, on_dash, on_dash_end, play_character_motion,
     sample_character_motion,
 };
 pub(super) use debug_bodies::OwnedConceptBodies;
@@ -57,6 +58,9 @@ pub(super) use view::LocalView;
 use view::{LocalCameraFraming, project_intent, sample_orbit, sync_view};
 
 pub(super) struct LocalGamePlugin;
+
+#[derive(Resource)]
+struct LocalActionSettings(CharacterActionConfig);
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, States)]
 pub(super) enum LocalScreen {
@@ -115,7 +119,10 @@ impl Plugin for LocalGamePlugin {
                 .expect("one local terrain region");
         // No edit consumer is installed by the local host.
         let edits = VoxelEditBudget::new(1, 1).expect("nonzero runtime edit limits");
-        app.init_state::<LocalScreen>()
+        let actions = CharacterActionConfig::load(&super::bundled_assets_root())
+            .unwrap_or_else(|error| panic!("{error}"));
+        app.insert_resource(LocalActionSettings(actions))
+            .init_state::<LocalScreen>()
             .init_resource::<LocalControl>()
             .init_resource::<LocalTerrain>()
             .add_plugins((
@@ -358,6 +365,7 @@ fn activate_local_execution_body(
     mut commands: Commands,
     control: Res<LocalControl>,
     config: Res<ClientConfigStore>,
+    action_settings: Res<LocalActionSettings>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
     owned: Query<&DebugJoinBodies>,
@@ -442,9 +450,9 @@ fn activate_local_execution_body(
     let character = instances
         .resolve_body(bodies.execution)
         .expect("local player's live execution body");
-    let dash = &config.settings().character.dash;
-    let duration = std::time::Duration::from_secs_f32(dash.duration_seconds);
-    let dash = Dash::new(dash.distance, duration).expect("validated local dash settings");
+    let actions = &action_settings.0;
+    let dash = Dash::new(actions.dash_distance, actions.dash_active_ticks)
+        .expect("validated local dash settings");
     commands
         .entity(character)
         .insert((
@@ -456,11 +464,12 @@ fn activate_local_execution_body(
             CharacterAnimationMotion::default(),
             crouch,
             dash,
+            GroundActions::new(actions.jump_windup_ticks, actions.land_recovery_ticks),
             ContextActivity::<LocalCharacter>::INACTIVE,
             prototype.materialize_runtime(position, EnvironmentSample::default()),
         ))
-        .observe(on_ground_jump)
-        .observe(on_dash);
+        .observe(on_dash)
+        .observe(on_dash_end);
     spawn_character_actions(&mut commands, character);
     avatars.stage(&mut commands, character, Transform::IDENTITY, model);
     commands.spawn((
@@ -576,7 +585,7 @@ fn check_motion_region(
     let center = aabb.center_at(pose.translation);
     let sweep = locomotion
         .sweep_distance_bound(velocity.0, environment.gravity, time.delta_secs())
-        .max(dash.sweep_distance_bound(time.delta()));
+        .max(dash.sweep_distance_bound());
     let radius = aabb.half_extents() + Vec3::splat(sweep + tolerance.0);
     let budgets = demands
         .budgets()

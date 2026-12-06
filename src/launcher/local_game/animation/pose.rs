@@ -371,15 +371,6 @@ impl PoseGraph {
         Ok(action.nodes[0])
     }
 
-    pub(super) fn is_finished(&self, player: &AnimationPlayer, name: &str) -> bool {
-        let action = &self.actions[self.action_ids[name]];
-        // All nodes for an action use the same duration, clock and playback direction.
-        player
-            .animation(action.nodes[0])
-            .expect("selected action is playing")
-            .is_finished()
-    }
-
     fn sample_ground(&self, player: &mut AnimationPlayer, phase: f32, direction: Vec2) {
         for (id, axis) in self.ground_axes.into_iter().zip(direction.to_array()) {
             let action = &self.actions[id];

@@ -221,21 +221,13 @@ pub(super) struct LookInput;
 
 #[derive(Component, Default)]
 pub(super) struct LocalIntent {
-    movement: Vec3,
+    pub(super) movement: Vec3,
     pub(super) pending_look: Vec2,
     pub(super) dash_pending: bool,
     pub(super) crouch_held: bool,
+    pub(super) jump_pending: bool,
     jump_held: bool,
-    jump_pending: bool,
     capturing: bool,
-}
-
-impl LocalIntent {
-    pub(super) fn take_movement(&mut self) -> Vec3 {
-        // A tap can start and end between two fixed ticks.
-        let jump = std::mem::take(&mut self.jump_pending) || self.jump_held;
-        self.movement.with_y(f32::from(jump)).clamp_length_max(1.0)
-    }
 }
 
 pub(super) fn sample_actions(
@@ -285,6 +277,7 @@ pub(super) fn sample_actions(
         }
     }
     intent.movement = movement;
+    // Preserve a press that starts and ends between fixed steps.
     intent.jump_pending |= jump && !intent.jump_held;
     intent.jump_held = jump;
     intent.capturing = true;

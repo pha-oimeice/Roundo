@@ -90,7 +90,6 @@ pub struct ClientCharacterSettingsConfig {
     pub joint_sets: BTreeMap<String, Vec<String>>,
     pub animations: ClientCharacterAnimationConfig,
     pub crouch: ClientCrouchConfig,
-    pub dash: ClientDashConfig,
     pub head_look: ClientHeadLookConfig,
 }
 
@@ -112,26 +111,6 @@ impl ClientCrouchConfig {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.height.is_finite() || self.height <= 0.0 {
             return Err("client/character.toml: crouch.height must be finite and positive.".into());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClientDashConfig {
-    pub distance: f32,
-    pub duration_seconds: f32,
-}
-
-impl ClientDashConfig {
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        let duration = Duration::try_from_secs_f32(self.duration_seconds).map_err(
-            |_| "client/character.toml: dash.duration_seconds must be a finite, positive duration.",
-        )?;
-        let speed = self.distance / duration.as_secs_f32();
-        if !speed.is_finite() || speed <= 0.0 {
-            return Err("client/character.toml: dash.distance and dash.duration_seconds must give a finite, positive speed.".into());
         }
         Ok(())
     }

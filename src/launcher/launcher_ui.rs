@@ -56,6 +56,7 @@ mod markdown;
 mod menu_icons;
 mod menu_navigation;
 mod menu_rail;
+mod navigation_scrim;
 mod pause_menu;
 mod profiles;
 mod remote_servers;
@@ -83,6 +84,7 @@ impl Plugin for LauncherUiPlugin {
             local_saves::LocalSavesPlugin,
             menu_navigation::MenuNavigationPlugin,
             menu_rail::MenuRailPlugin,
+            navigation_scrim::NavigationScrimPlugin,
             pause_menu::PauseMenuPlugin,
             profiles::ProfilesPlugin,
             remote_servers::RemoteDirectoryPlugin,
@@ -113,6 +115,9 @@ enum LauncherPane {
 
 #[derive(Clone, Component)]
 struct LauncherPaneButton(LauncherPane);
+
+#[derive(Clone, Component, Default)]
+struct LauncherNavigationButton;
 
 #[derive(Clone, Component, Default)]
 struct LauncherOptionButton;
@@ -604,24 +609,31 @@ fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font
         Node {
             position_type: PositionType::Absolute, left: px(0), right: px(0), bottom: px(15),
             padding: {UiRect::horizontal(LAUNCHER_SIDEBAR_INSET)},
-            justify_content: JustifyContent::SpaceBetween,
+            flex_direction: FlexDirection::Column,
+            row_gap: px(12),
         }
         Pickable::IGNORE
         Children [
-            @launcher_navigation_button_scene(emoji_font.clone(), "Start", menu_icons::PLAY)
-            start_button
-            on(show_launcher_panel)
+            @navigation_scrim::scene(font.clone())
             --
-            @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, menu_icons::OPTION)
-            LauncherOptionButton
-            on(open_option_window)
-            --
-            @launcher_navigation_button_scene(emoji_font.clone(), "Profile", menu_icons::PROFILE)
-            profile_button
-            on(show_launcher_panel)
-            --
-            @launcher_navigation_button_scene(emoji_font, "Quit", menu_icons::QUIT)
-            on(open_quit_confirmation)
+            Node { justify_content: JustifyContent::SpaceBetween }
+            Pickable::IGNORE
+            Children [
+                @launcher_navigation_button_scene(emoji_font.clone(), "Start", menu_icons::PLAY)
+                start_button
+                on(show_launcher_panel)
+                --
+                @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, menu_icons::OPTION)
+                LauncherOptionButton
+                on(open_option_window)
+                --
+                @launcher_navigation_button_scene(emoji_font.clone(), "Profile", menu_icons::PROFILE)
+                profile_button
+                on(show_launcher_panel)
+                --
+                @launcher_navigation_button_scene(emoji_font, "Quit", menu_icons::QUIT)
+                on(open_quit_confirmation)
+            ]
         ]
     };
     let subtitle = bsn_list! { @launcher_profile_name_scene(font.clone()) };
@@ -672,6 +684,7 @@ fn launcher_navigation_button_scene(
 ) -> impl Scene {
     bsn! {
         @FeathersButton
+        LauncherNavigationButton
         AccessibleLabel(title)
         Pickable::IGNORE
         Node { width: px(48), height: px(48), flex_shrink: 0.0, padding: UiRect::ZERO }

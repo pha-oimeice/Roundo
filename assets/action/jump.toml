@@ -1,0 +1,5 @@
+# A one-time takeoff after the windup. Time in the air is not an action phase.
+[timing]
+windup_ticks = 6
+active_ticks = 0
+recovery_ticks = 0

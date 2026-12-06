@@ -6,8 +6,8 @@ use bevy::{
     world_serialization::{WorldAsset, WorldInstanceReady},
 };
 use roundo_creature::{
-    AabbDimensions, BodyOrientation, Crouch, DashStarted, GazeOrientation, GroundJumped,
-    KinematicVelocity, LocomotionState,
+    AabbDimensions, BodyOrientation, Crouch, DashEnded, DashStarted, GazeOrientation,
+    GroundActionPhase, GroundActions, KinematicVelocity, LocomotionState,
 };
 use roundo_infrastructure::user_config::{
     ClientCharacterAnimationConfig, ClientCharacterSettingsConfig, ClientHeadLookConfig,
@@ -27,7 +27,7 @@ use crate::launcher::config_store::ClientConfigStore;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum MotionPose {
     Grounded,
-    JumpStart,
+    JumpWindup,
     #[default]
     Airborne,
     Land,
@@ -39,6 +39,7 @@ pub(super) struct CharacterAnimationMotion {
     plane_velocity: Vec2,
     world_to_body: Quat,
     pending_dash: Option<(Dir3, Duration)>,
+    dash_active: bool,
     pub(super) additional_actions: BTreeSet<String>,
 }
 
@@ -62,18 +63,20 @@ impl CharacterAnimationMotion {
     }
 }
 
-pub(super) fn on_ground_jump(
-    jump: On<GroundJumped>,
-    mut characters: Query<&mut CharacterAnimationMotion>,
-) {
-    if let Ok(mut motion) = characters.get_mut(jump.entity) {
-        motion.pose = MotionPose::JumpStart;
-    }
-}
-
 pub(super) fn on_dash(dash: On<DashStarted>, mut characters: Query<&mut CharacterAnimationMotion>) {
     if let Ok(mut motion) = characters.get_mut(dash.entity) {
         motion.pending_dash = Some((dash.direction, dash.duration));
+        motion.dash_active = true;
+    }
+}
+
+pub(super) fn on_dash_end(
+    dash: On<DashEnded>,
+    mut characters: Query<&mut CharacterAnimationMotion>,
+) {
+    if let Ok(mut motion) = characters.get_mut(dash.entity) {
+        motion.pending_dash = None;
+        motion.dash_active = false;
     }
 }
 
@@ -81,6 +84,7 @@ pub(super) fn sample_character_motion(
     mut characters: Query<
         (
             &LocomotionState,
+            &GroundActions,
             &KinematicVelocity,
             &BodyOrientation,
             &mut CharacterAnimationMotion,
@@ -88,21 +92,15 @@ pub(super) fn sample_character_motion(
         With<LocalCharacter>,
     >,
 ) {
-    for (locomotion, velocity, orientation, mut motion) in &mut characters {
+    for (locomotion, actions, velocity, orientation, mut motion) in &mut characters {
         // The solver supplies the velocity and locomotion plane; torso yaw is visual only.
         motion.world_to_body = orientation.0.inverse();
-        let body_velocity = motion.world_to_body * velocity.0;
-        motion.plane_velocity = body_velocity.xz();
-        motion.pose = match (*locomotion, motion.pose) {
-            (LocomotionState::Floating, MotionPose::JumpStart) if body_velocity.y > 0.0 => {
-                MotionPose::JumpStart
-            }
+        motion.plane_velocity = (motion.world_to_body * velocity.0).xz();
+        motion.pose = match (*locomotion, actions.phase) {
             (LocomotionState::Floating, _) => MotionPose::Airborne,
-            (
-                LocomotionState::Grounded,
-                MotionPose::Airborne | MotionPose::JumpStart | MotionPose::Land,
-            ) => MotionPose::Land,
-            (LocomotionState::Grounded, _) => MotionPose::Grounded,
+            (LocomotionState::Grounded, GroundActionPhase::JumpWindup(_)) => MotionPose::JumpWindup,
+            (LocomotionState::Grounded, GroundActionPhase::LandRecovery(_)) => MotionPose::Land,
+            (LocomotionState::Grounded, GroundActionPhase::Idle) => MotionPose::Grounded,
         };
     }
 }
@@ -126,7 +124,7 @@ impl MotionPose {
     fn action(self, config: &ClientCharacterAnimationConfig) -> Option<&str> {
         match self {
             Self::Grounded => None,
-            Self::JumpStart => Some(&config.jump_start),
+            Self::JumpWindup => Some(&config.jump_start),
             Self::Airborne => Some(&config.airborne),
             Self::Land => Some(&config.land),
         }
@@ -139,7 +137,6 @@ pub(super) struct CharacterAnimationPlayback {
     model: Entity,
     head: Entity,
     graph: Arc<PoseGraph>,
-    current: Option<MotionPose>,
     blend: PoseBlend,
     look: HeadLookState,
     one_shot: Option<OneShot>,
@@ -170,7 +167,6 @@ impl CharacterAnimationPlayback {
         };
         let node = self.graph.play_once(player, action, duration)?;
         self.one_shot = Some(OneShot { node, kind });
-        self.current = None;
         self.blend = PoseBlend::default();
         Ok(())
     }
@@ -290,7 +286,6 @@ pub(super) fn bind_character_animation(
                 model: ready.entity,
                 head,
                 graph: Arc::clone(&animation.0),
-                current: None,
                 blend: PoseBlend::default(),
                 look: HeadLookState::default(),
                 one_shot: None,
@@ -354,48 +349,45 @@ pub(super) fn play_character_motion(
                 OneShotKind::Dash { facing, duration },
             )?;
         }
+        let mut resume_from_one_shot = false;
         if let Some(shot) = &playback.one_shot {
-            let finished = player
-                .animation(shot.node)
-                .expect("one-shot animation is playing")
-                .is_finished();
-            if !finished {
-                match shot.kind {
-                    OneShotKind::Preview { normalized_crouch }
-                        if *control == LocalControl::GameMenu =>
-                    {
-                        if normalized_crouch {
-                            playback.height_scale = character_settings.crouch.height;
-                        }
-                        continue;
+            match shot.kind {
+                OneShotKind::Preview { normalized_crouch }
+                    if *control == LocalControl::GameMenu
+                        && !player
+                            .animation(shot.node)
+                            .expect("preview animation is playing")
+                            .is_finished() =>
+                {
+                    if normalized_crouch {
+                        playback.height_scale = character_settings.crouch.height;
                     }
-                    OneShotKind::Dash { facing, .. } if *control == LocalControl::Playing => {
-                        playback.look.facing = Some(facing);
-                        continue;
-                    }
-                    _ => {}
+                    continue;
                 }
+                OneShotKind::Dash { facing, .. }
+                    if *control == LocalControl::Playing && motion.dash_active =>
+                {
+                    playback.look.facing = Some(facing);
+                    continue;
+                }
+                _ => {}
             }
             player.stop_all();
             playback.one_shot = None;
+            resume_from_one_shot = true;
         }
-        if playback.crouched != crouch.active {
+        let crouch_changed = playback.crouched != crouch.active;
+        if crouch_changed {
             // Discard the taller pose on entry; it cannot blend under the low ceiling.
             player.stop_all();
             playback.blend = PoseBlend::default();
-            playback.current = None;
             playback.crouched = crouch.active;
         }
-        let mut pose = motion.pose;
+        let pose = motion.pose;
         let (action, direction) = if crouch.active {
             // The authored crouch clips are normalized to a one-unit envelope.
             playback.height_scale = aabb.size().y;
-            pose = match pose {
-                MotionPose::JumpStart => MotionPose::Airborne,
-                MotionPose::Land => MotionPose::Grounded,
-                _ => pose,
-            };
-            let action = if pose == MotionPose::Grounded
+            let action = if pose != MotionPose::Airborne
                 && motion.plane_velocity.length_squared() > f32::EPSILON
             {
                 &settings.crouch_move
@@ -404,16 +396,6 @@ pub(super) fn play_character_motion(
             };
             (Some(action.as_str()), Vec2::ZERO)
         } else {
-            if playback.current == Some(pose)
-                && let Some(action) = pose.action(settings)
-                && playback.graph.is_finished(&player, action)
-            {
-                pose = match pose {
-                    MotionPose::JumpStart => MotionPose::Airborne,
-                    MotionPose::Land => MotionPose::Grounded,
-                    _ => pose,
-                };
-            }
             let direction = if pose == MotionPose::Grounded {
                 motion.ground_direction(facing)
             } else {
@@ -424,16 +406,14 @@ pub(super) fn play_character_motion(
         let selection = playback
             .graph
             .select(action, direction, &motion.additional_actions)?;
-        motion.pose = pose;
         playback.blend.update(
             &playback.graph,
             &mut player,
             selection,
             delta,
             settings.transition_seconds,
-            crouch.active && playback.current.is_none(),
+            crouch.active && (crouch_changed || resume_from_one_shot),
         );
-        playback.current = Some(pose);
     }
     Ok(())
 }

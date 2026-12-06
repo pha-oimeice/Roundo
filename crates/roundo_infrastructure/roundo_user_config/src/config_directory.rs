@@ -115,7 +115,6 @@ fn validate_character(character: &ClientCharacterSettingsConfig) -> Result<(), S
     }
     character.animations.validate()?;
     character.crouch.validate()?;
-    character.dash.validate()?;
     character.head_look.validate()
 }
 

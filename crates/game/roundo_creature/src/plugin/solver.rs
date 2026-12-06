@@ -1,7 +1,7 @@
 //! World-aligned AABB motion solving and local physical input validation.
 
 use super::*;
-use crate::{Dash, LocalMovementView};
+use crate::{Dash, GroundActionPhase, GroundActions, LocalMovementView};
 
 /// The same derived shape is used by Avian physics, sweeps and support probes.
 /// Runs even for blocked/duplicate motion ticks: gating cannot leave a rotated
@@ -42,6 +42,7 @@ pub(super) fn solve_creatures(
                 Option<&MovementAction>,
                 Option<&LocalMovementView>,
                 Option<&mut Dash>,
+                Option<&mut GroundActions>,
             ),
             Option<(&mut GazeAction, &GazeControl)>,
             Option<&EnvironmentSample>,
@@ -76,7 +77,7 @@ pub(super) fn solve_creatures(
         mut transform,
         mut body,
         mut gaze,
-        (movement, movement_view, dash),
+        (movement, movement_view, dash, ground_actions),
         mut gaze_intent,
         environment,
         mut state,
@@ -160,9 +161,14 @@ pub(super) fn solve_creatures(
         let support_direction = support_force.normalize_or_zero();
         let local_control = execution_context.is_none() && policy.is_none();
         let mut dash = dash.filter(|_| local_control);
-        // Discrete jumps need current support. Dashes probe it only to choose a
-        // heading along the surface when available, never for admission.
-        let probe_support = discrete || dash.as_deref().is_some_and(Dash::needs_support_probe);
+        let mut ground_actions = ground_actions.filter(|_| local_control);
+        let was_grounded = *state == LocomotionState::Grounded;
+        // A pending timed jump and a discrete jump must both check live support.
+        let probe_support = discrete
+            || ground_actions
+                .as_deref()
+                .is_some_and(GroundActions::needs_support_probe)
+            || dash.as_deref().is_some_and(Dash::needs_support_probe);
         let fallback = previous_contact
             .filter(|_| !probe_support)
             .map(|contact| contact.normal);
@@ -198,8 +204,12 @@ pub(super) fn solve_creatures(
         let body_up = -support_direction;
         let locomotion_body = (body_up.length_squared() > f32::EPSILON)
             .then(|| Quat::from_rotation_arc(Vec3::Y, body_up));
+        let phase = ground_actions
+            .as_ref()
+            .map_or(GroundActionPhase::Idle, |action| action.phase);
+        let recovering = matches!(phase, GroundActionPhase::LandRecovery(_));
         let dash_step = dash.as_deref_mut().and_then(|dash| {
-            dash.step(entity, dt, || {
+            dash.step(entity, dt, phase == GroundActionPhase::Idle, || {
                 let mut axis = Vec3::from_array(input.local_axis).with_y(0.0);
                 if axis == Vec3::ZERO {
                     axis = Vec3::Z;
@@ -211,6 +221,15 @@ pub(super) fn solve_creatures(
                 Dir3::new(heading).expect("the dash plane has a valid tangent")
             })
         });
+        let timed_jump = ground_actions.as_mut().map(|actions| {
+            actions.advance(
+                was_grounded
+                    && grounded_support.is_some()
+                    && ground_ability.is_some()
+                    && jump_ability.is_some()
+                    && dash_step.is_none(),
+            )
+        });
         let mut jumped = false;
         if let Some(step) = &dash_step {
             velocity.0 = step.velocity;
@@ -219,18 +238,25 @@ pub(super) fn solve_creatures(
             if let (Some(normal), Some((settings, _))) = (grounded_support, ground_ability) {
                 apply_ground_control(
                     &mut velocity.0,
-                    input,
+                    if recovering {
+                        MovementAction::default()
+                    } else {
+                        input
+                    },
                     *settings,
                     movement_rotation,
                     body.0,
                     normal,
                     dt_seconds,
                 );
-                if jump_requested && (discrete || jump_latch.is_none()) && jump_ability.is_some() {
+                let takeoff = timed_jump.unwrap_or_else(|| {
+                    jump_requested && (discrete || jump_latch.is_none()) && jump_ability.is_some()
+                });
+                if takeoff {
                     let tangent = velocity.0 - normal * velocity.0.dot(normal);
                     velocity.0 = tangent + normal * settings.jump_speed;
                     jumped = true;
-                    if !discrete {
+                    if timed_jump.is_none() && !discrete {
                         commands.entity(entity).insert(JumpInputLatch);
                     }
                 }
@@ -281,15 +307,20 @@ pub(super) fn solve_creatures(
             *state = LocomotionState::Floating;
             commands.entity(entity).remove::<GroundContact>();
         }
+        if let Some(actions) = &mut ground_actions {
+            actions.commit_support(was_grounded, contact.is_some());
+        }
         if let Some(step) = dash_step {
-            if step.finished || result.blocked {
-                dash.as_deref_mut()
-                    .expect("dash step has a dash state")
-                    .active = None;
-                velocity.0 = Vec3::ZERO;
-            }
+            let ended = dash
+                .as_deref_mut()
+                .expect("dash step has a dash state")
+                .commit_step(entity, result.blocked);
             if let Some(started) = step.starts_dash {
                 commands.trigger(started);
+            }
+            if let Some(ended) = ended {
+                velocity.0 = Vec3::ZERO;
+                commands.trigger(ended);
             }
         }
         if let Some(orientation) = locomotion_body {
