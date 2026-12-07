@@ -6,7 +6,7 @@ use bevy::{
 };
 use roundo_infrastructure::mod_manager::asset_manager::markdown::MarkdownDocument;
 
-use super::{GameMenu, page_panel_scene};
+use super::sync_pause_menu;
 use crate::launcher::{
     bundled_assets_root,
     launcher_ui::{
@@ -14,6 +14,7 @@ use crate::launcher::{
         highlight::Highlight,
         launcher_label_with_font, launcher_scroll_area_scene,
         markdown::MarkdownArticle,
+        menu_rail::page_panel_scene,
         search::{SearchQuery, search_field_scene},
         show_node,
     },
@@ -32,7 +33,7 @@ impl Plugin for ManualPlugin {
             .add_systems(
                 Update,
                 sync_manual
-                    .after(super::sync_game_menu)
+                    .after(sync_pause_menu)
                     .run_if(in_state(LocalScreen::Game)),
             )
             .add_systems(
@@ -118,7 +119,7 @@ enum ManualElement {
 }
 
 #[derive(Clone, Component, Default)]
-struct ManualPage;
+pub(in crate::launcher::launcher_ui) struct ManualPage;
 
 #[derive(Clone, Component, Default)]
 struct ManualSearch;
@@ -166,7 +167,7 @@ pub(super) fn page_scene(
         ManualPage
         Node {
             width: Val::Auto, flex_basis: px(0), flex_grow: 1.0,
-            margin: {UiRect { right: percent(35), ..UiRect::all(px(12)) }},
+            margin: {UiRect { left: percent(35), ..UiRect::all(px(12)) }},
         }
     }
 }
@@ -206,28 +207,31 @@ fn toggle_category(
 
 fn sync_manual(
     control: Res<LocalControl>,
-    menu: Single<Ref<GameMenu>>,
-    page: Single<Entity, With<ManualPage>>,
+    page: Single<(Entity, Ref<Node>), With<ManualPage>>,
     search: Single<Ref<SearchQuery>, With<ManualSearch>>,
     library: Res<ManualLibrary>,
     font: Res<LauncherFont>,
     mut state: ResMut<ManualState>,
-    mut elements: Query<(
-        &ManualElement,
-        &mut Node,
-        &mut Visibility,
-        Option<&mut Highlight>,
-    )>,
+    mut elements: Query<
+        (
+            &ManualElement,
+            &mut Node,
+            &mut Visibility,
+            Option<&mut Highlight>,
+        ),
+        Without<ManualPage>,
+    >,
     mut indicator: Single<&mut Text, With<ManualIndicator>>,
     article: Single<(Entity, &ChildOf), With<ManualArticle>>,
     mut scroll: Query<&mut ScrollPosition>,
     mut displayed: Local<Option<(Entity, Detail)>>,
     mut commands: Commands,
 ) {
-    if !control.game_menu_open() || !menu.open_page.is_some_and(|open| open.page == *page) {
+    let (page, node) = page.into_inner();
+    if *control != LocalControl::PauseMenu || node.display == Display::None {
         return;
     }
-    if !(menu.is_changed() || search.is_changed() || state.is_changed()) {
+    if !(node.is_changed() || search.is_changed() || state.is_changed()) {
         return;
     }
     if search.is_changed() && state.filtered_collapsed {
@@ -265,10 +269,10 @@ fn sync_manual(
         Detail::Prompt
     };
     let (entity, viewport) = *article;
-    if *displayed == Some((entity, detail)) {
+    if *displayed == Some((page, detail)) {
         return;
     }
-    *displayed = Some((entity, detail));
+    *displayed = Some((page, detail));
     scroll
         .get_mut(viewport.parent())
         .expect("Manual article scroll viewport")

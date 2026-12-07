@@ -2,7 +2,9 @@ use bevy::{
     camera::{ClearColorConfig, visibility::RenderLayers},
     ecs::system::SystemState,
     gizmos::{GizmoAsset, retained::Gizmo},
+    input::InputSystems,
     prelude::*,
+    ui::IsDefaultUiCamera,
     window::PrimaryWindow,
 };
 use bevy_enhanced_input::prelude::*;
@@ -28,18 +30,58 @@ impl Plugin for ItemSpaceViewPlugin {
         app.add_plugins(MarionetteClientPlugin)
             .add_input_context::<SpaceCamera>()
             .add_systems(
+                PreUpdate,
+                sync_space_context
+                    .after(InputSystems)
+                    .before(EnhancedInputSystems::Update)
+                    .run_if(in_state(LocalScreen::Game)),
+            )
+            .add_systems(
                 Update,
                 drive_visit
                     .before(MarionetteClientSet::Input)
                     .run_if(in_state(LocalScreen::Game)),
             )
-            .add_systems(OnExit(LocalScreen::Game), clear_camera_binding);
+            .add_systems(OnExit(LocalScreen::Game), clear_factory_manager);
     }
 }
 
-#[derive(Component)]
+#[derive(Resource)]
+pub(in crate::launcher) struct FactoryManagerMode {
+    reality: Entity,
+    visits: Vec<SpaceVisit>,
+}
+
 struct SpaceVisit {
-    main_view: Entity,
+    item: ItemId,
+    instance: ItemInstanceId,
+    grid: Entity,
+    camera: Entity,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::launcher) struct SpaceExit {
+    from: Entity,
+    keep: usize,
+}
+
+impl FactoryManagerMode {
+    /// The current visit is not an exit. The nearest ancestor comes first.
+    pub(in crate::launcher) fn exit_destinations(
+        &self,
+    ) -> impl Iterator<Item = (SpaceExit, Option<(usize, ItemId)>)> + '_ {
+        let from = self.visits.last().expect("factory mode has a visit").camera;
+        self.visits
+            .iter()
+            .enumerate()
+            .take(self.visits.len() - 1)
+            .rev()
+            .map(move |(index, visit)| {
+                let keep = index + 1;
+                (SpaceExit { from, keep }, Some((keep, visit.item)))
+            })
+            .chain(std::iter::once((SpaceExit { from, keep: 0 }, None)))
+    }
 }
 
 #[derive(Component)]
@@ -50,57 +92,53 @@ pub(in crate::launcher) fn enter_item_space(
     item: ItemId,
     instance: &ItemInstanceId,
 ) -> Result<(), String> {
-    let return_to_game_menu = match *world.resource::<LocalControl>() {
-        LocalControl::Inventory => false,
-        LocalControl::GameMenu {
-            inventory_open: true,
-        } => true,
-        _ => return Err("The item menu is no longer open".into()),
-    };
-    let space = SystemState::<LocalInventory>::new(world)
-        .get_mut(world)
-        .map_err(|err| err.to_string())?
-        .item_space(item, instance)?;
-    let [x, y, z, ..] = *space.axis_lengths(world).map_err(|err| err.to_string())? else {
-        return Err("The free-camera view requires at least three axes".into());
-    };
-    // This debugger shows the XYZ section. Unshown coordinates stay at their
-    // origin, including W for a four-dimensional item; the Space is unchanged.
-    let edges = [x, y, z];
-    let (main_view, mut camera) = world
-        .query_filtered::<(Entity, &mut Camera), With<LocalView>>()
-        .single_mut(world)
-        .map_err(|err| err.to_string())?;
-    if !camera.is_active {
-        return Err("The local player camera is not active".into());
+    if !world.resource::<LocalControl>().inventory_open() {
+        return Err("The item menu is no longer open".into());
     }
-    camera.is_active = false;
+    let edges = checked_edges(world, item, instance)?;
+    let (previous, previous_grid) = match world.get_resource::<FactoryManagerMode>() {
+        Some(mode) => {
+            let visit = mode.visits.last().expect("factory mode has a visit");
+            (visit.camera, Some(visit.grid))
+        }
+        None => (
+            world
+                .query_filtered::<Entity, With<LocalView>>()
+                .single(world)
+                .map_err(|err| err.to_string())?,
+            None,
+        ),
+    };
+    if !world
+        .get::<Camera>(previous)
+        .is_some_and(|camera| camera.is_active)
+        || previous_grid.is_some_and(|grid| !world.entities().contains(grid))
+    {
+        return Err("The current view is no longer active".into());
+    }
 
     let layer = RenderLayers::layer(ITEM_SPACE_LAYER);
-    let root = world
-        .spawn((
-            SpaceVisit { main_view },
-            DespawnOnExit(LocalScreen::Game),
-            Transform::IDENTITY,
-        ))
-        .id();
-    let grid = world
+    let handle = world
         .resource_mut::<Assets<GizmoAsset>>()
         .add(boundary_grid(edges));
-    world.spawn((
-        ChildOf(root),
-        layer.clone(),
-        Gizmo {
-            handle: grid,
-            ..Default::default()
-        },
-    ));
+    let grid = world
+        .spawn((
+            DespawnOnExit(LocalScreen::Game),
+            layer.clone(),
+            Gizmo {
+                handle,
+                ..Default::default()
+            },
+        ))
+        .id();
     let center = Vec3::from_array(edges.map(|length| length as f32 * 0.5));
     let camera = world
         .spawn((
             Name::new("Item Space Camera"),
             SpaceCamera,
-            ChildOf(root),
+            ContextActivity::<SpaceCamera>::INACTIVE,
+            ChildOf(grid),
+            IsDefaultUiCamera,
             layer,
             Camera3d::default(),
             Camera {
@@ -130,13 +168,116 @@ pub(in crate::launcher) fn enter_item_space(
         Action::<LookInput>::new(),
         ActionOf::<SpaceCamera>::new(camera),
     ));
+    set_view_active(world, previous, false);
+    if let Some(grid) = previous_grid {
+        // Retained gizmos filter by render layer, not inherited visibility.
+        world.entity_mut(grid).insert(RenderLayers::none());
+    }
+    let visit = SpaceVisit {
+        item,
+        instance: instance.clone(),
+        grid,
+        camera,
+    };
+    if let Some(mut mode) = world.get_resource_mut::<FactoryManagerMode>() {
+        mode.visits.push(visit);
+    } else {
+        world.insert_resource(FactoryManagerMode {
+            reality: previous,
+            visits: vec![visit],
+        });
+    }
     world
         .resource_mut::<ClientPlayerController>()
         .bind_camera(camera);
-    *world.resource_mut::<LocalControl>() = LocalControl::ItemSpace {
-        return_to_game_menu,
-    };
+    *world.resource_mut::<LocalControl>() = LocalControl::FactoryManager;
     Ok(())
+}
+
+pub(in crate::launcher) fn exit_item_space(
+    world: &mut World,
+    exit: SpaceExit,
+) -> Result<(), String> {
+    if *world.resource::<LocalControl>() != LocalControl::FactoryMenu {
+        return Err("The Exit Space menu is no longer open".into());
+    }
+    let mode = world.resource::<FactoryManagerMode>();
+    if mode.visits.last().map(|visit| visit.camera) != Some(exit.from)
+        || exit.keep >= mode.visits.len()
+    {
+        return Err("The space destination is no longer on the current path".into());
+    }
+    let (camera, parent) = if exit.keep == 0 {
+        (mode.reality, None)
+    } else {
+        let visit = &mode.visits[exit.keep - 1];
+        (
+            visit.camera,
+            Some((visit.grid, visit.item, visit.instance.clone())),
+        )
+    };
+    if !world
+        .get::<Camera>(camera)
+        .is_some_and(|camera| !camera.is_active)
+    {
+        return Err("The destination camera is unavailable".into());
+    }
+    if let Some((grid, item, instance)) = &parent {
+        if !world.entities().contains(*grid) {
+            return Err("The destination view no longer exists".into());
+        }
+        checked_edges(world, *item, instance)?;
+    }
+
+    let mut mode = world
+        .remove_resource::<FactoryManagerMode>()
+        .expect("validated factory visit path");
+    for visit in mode.visits.drain(exit.keep..).rev() {
+        world.despawn(visit.grid);
+    }
+    set_view_active(world, camera, true);
+    if let Some((grid, _, _)) = parent {
+        world
+            .entity_mut(grid)
+            .insert(RenderLayers::layer(ITEM_SPACE_LAYER));
+        world.insert_resource(mode);
+        world
+            .resource_mut::<ClientPlayerController>()
+            .bind_camera(camera);
+        *world.resource_mut::<LocalControl>() = LocalControl::FactoryManager;
+    } else {
+        *world.resource_mut::<ClientPlayerController>() = ClientPlayerController::default();
+        *world.resource_mut::<LocalControl>() = LocalControl::Playing;
+    }
+    Ok(())
+}
+
+fn set_view_active(world: &mut World, entity: Entity, active: bool) {
+    let mut view = world.entity_mut(entity);
+    view.get_mut::<Camera>()
+        .expect("validated view camera")
+        .is_active = active;
+    if active {
+        view.insert(IsDefaultUiCamera);
+    } else {
+        view.remove::<IsDefaultUiCamera>();
+    }
+}
+
+fn checked_edges(
+    world: &mut World,
+    item: ItemId,
+    instance: &ItemInstanceId,
+) -> Result<[i64; 3], String> {
+    let space = SystemState::<LocalInventory>::new(world)
+        .get_mut(world)
+        .map_err(|err| err.to_string())?
+        .item_space(item, instance)?;
+    let [x, y, z, ..] = *space.axis_lengths(world).map_err(|err| err.to_string())? else {
+        return Err("The free-camera view requires at least three axes".into());
+    };
+    // The debugger shows the XYZ section, with all unshown coordinates at the origin.
+    Ok([x, y, z])
 }
 
 fn boundary_grid(edges: [i64; 3]) -> GizmoAsset {
@@ -164,60 +305,70 @@ fn boundary_grid(edges: [i64; 3]) -> GizmoAsset {
     grid
 }
 
-fn drive_visit(
+fn sync_space_context(
     mut commands: Commands,
     control: Res<LocalControl>,
     window: Single<&Window, With<PrimaryWindow>>,
-    visit: Option<Single<(Entity, &SpaceVisit)>>,
-    camera_actions: Query<&Actions<SpaceCamera>>,
-    mut main_cameras: Query<&mut Camera, With<LocalView>>,
+    controller: Res<ClientPlayerController>,
+    cameras: Query<(Entity, &ContextActivity<SpaceCamera>)>,
+) {
+    for (camera, activity) in &cameras {
+        let active = *control == LocalControl::FactoryManager
+            && window.focused
+            && controller.is_bound_to(camera);
+        if **activity != active {
+            commands
+                .entity(camera)
+                .insert(ContextActivity::<SpaceCamera>::new(active));
+        }
+    }
+}
+
+fn drive_visit(
+    control: Res<LocalControl>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera_actions: Query<(&Actions<SpaceCamera>, &ContextActivity<SpaceCamera>)>,
     digital: Query<(&Function, &Action<DigitalInput>)>,
     look: Query<&Action<LookInput>>,
     config: Res<ClientConfigStore>,
     mut tune: ResMut<ClientMarionetteInputSettings>,
     mut controller: ResMut<ClientPlayerController>,
     mut frames: MessageWriter<ClientFunctionFrame>,
-    mut capturing: Local<bool>,
+    mut capturing: Local<Option<Entity>>,
 ) {
-    let Some(visit) = visit else { return };
-    let (entity, visit) = *visit;
-    if !control.item_space_open() {
-        if let Ok(mut camera) = main_cameras.get_mut(visit.main_view) {
-            camera.is_active = true;
-        }
-        commands.entity(entity).despawn();
-        *controller = ClientPlayerController::default();
-        *capturing = false;
+    let active = controller.camera().and_then(|camera| {
+        let (actions, context) = camera_actions.get(camera).ok()?;
+        (**context && *control == LocalControl::FactoryManager && window.focused)
+            .then_some((camera, actions))
+    });
+    controller.set_input_enabled(active.is_some());
+    let Some((camera, actions)) = active else {
+        *capturing = None;
         return;
-    }
-    controller.set_input_enabled(window.focused);
+    };
     tune.camera_move_speed = config.settings().camera.move_speed;
     tune.mouse_sensitivity = config.settings().controls.mouse_sensitivity;
     let mut frame = ClientFunctionFrame::default();
-    if window.focused
-        && let Some(camera) = controller.camera()
-        && let Ok(actions) = camera_actions.get(camera)
-    {
-        for (function, action) in digital.iter_many(actions).matched() {
-            if **action {
-                frame.held.insert(function.name().to_owned());
-            }
-        }
-        if *capturing {
-            let motion = look
-                .iter_many(actions)
-                .matched()
-                .map(|action| **action)
-                .sum();
-            frame
-                .motion
-                .insert(Function::Look.name().to_owned(), motion);
+    for (function, action) in digital.iter_many(actions).matched() {
+        if **action {
+            frame.held.insert(function.name().to_owned());
         }
     }
-    *capturing = window.focused;
+    if *capturing == Some(camera) {
+        let motion = look
+            .iter_many(actions)
+            .matched()
+            .map(|action| **action)
+            .sum();
+        frame
+            .motion
+            .insert(Function::Look.name().to_owned(), motion);
+    }
+    *capturing = Some(camera);
     frames.write(frame);
 }
 
-fn clear_camera_binding(mut controller: ResMut<ClientPlayerController>) {
+fn clear_factory_manager(mut commands: Commands, mut controller: ResMut<ClientPlayerController>) {
+    commands.remove_resource::<FactoryManagerMode>();
     *controller = ClientPlayerController::default();
 }

@@ -56,7 +56,7 @@ use animation::{
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
 use item_space_view::ItemSpaceViewPlugin;
-pub(super) use item_space_view::enter_item_space;
+pub(super) use item_space_view::{FactoryManagerMode, enter_item_space, exit_item_space};
 pub(super) use model::AvatarModelSelection;
 use model::{CharacterModelAssets, begin_avatar_session, prepare_avatar_switch};
 pub(super) use view::LocalView;
@@ -84,16 +84,11 @@ pub(super) enum LocalControl {
         inventory_open: bool,
     },
     Inventory,
-    ItemSpace {
-        return_to_game_menu: bool,
-    },
+    FactoryManager,
+    FactoryMenu,
 }
 
 impl LocalControl {
-    pub(super) fn item_space_open(self) -> bool {
-        matches!(self, Self::ItemSpace { .. })
-    }
-
     pub(super) fn game_menu_open(self) -> bool {
         matches!(self, Self::GameMenu { .. })
     }
@@ -576,8 +571,11 @@ pub(super) fn sync_capture(
 ) {
     if !character.is_empty() {
         let (mut cursor, window) = cursor.into_inner();
-        let captured =
-            *control == LocalControl::Playing || (control.item_space_open() && window.focused);
+        let captured = window.focused
+            && matches!(
+                *control,
+                LocalControl::Playing | LocalControl::FactoryManager
+            );
         set_cursor(&mut cursor, captured);
     }
 }

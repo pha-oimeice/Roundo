@@ -13,7 +13,7 @@ use roundo_inventory::ItemId;
 use roundo_items::ItemInstanceId;
 
 use super::super::local_game::{
-    LocalControl, LocalScreen,
+    FactoryManagerMode, LocalControl, LocalScreen,
     player_inventory::{LocalInventory, PlacedItem, Placement},
 };
 use super::{
@@ -190,6 +190,7 @@ fn spawn_inventory(mut commands: Commands, font: Res<LauncherFont>) {
 
 fn sync_inventory(
     control: Res<LocalControl>,
+    factory: Option<Res<FactoryManagerMode>>,
     time: Res<Time<Real>>,
     root: Single<(&mut Node, &mut Visibility), (With<InventoryRoot>, Without<GridView>)>,
     viewport: Single<(&mut GridView, &mut Node, &mut Visibility, &ComputedNode)>,
@@ -197,8 +198,8 @@ fn sync_inventory(
 ) {
     let show = control.inventory_open();
     let (mut root_node, mut root_visibility) = root.into_inner();
-    if control.item_space_open() {
-        // Keep the open item menu and scroll state for the return trip.
+    if factory.is_some() && !show {
+        // Moving between the space and its menus does not reset the player's inventory view.
         root_visibility.set_if_neq(Visibility::Hidden);
         return;
     }

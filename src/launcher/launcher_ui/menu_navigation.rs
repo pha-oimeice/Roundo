@@ -14,7 +14,7 @@ use bevy_enhanced_input::prelude::*;
 use roundo_creature::GazeOrientation;
 
 use super::super::{
-    local_game::{LocalControl, LocalScreen, LocalView, sync_capture},
+    local_game::{FactoryManagerMode, LocalControl, LocalScreen, LocalView, sync_capture},
     local_input::{Function, ShortcutGate, spawn_binding, sync_configured_bindings},
 };
 use super::{
@@ -129,6 +129,7 @@ fn spawn_shortcuts(mut commands: Commands) {
 fn sync_shortcut_gates(
     screen: Res<State<LocalScreen>>,
     control: Res<LocalControl>,
+    factory: Option<Res<FactoryManagerMode>>,
     controls: Res<ControlsState>,
     window: Single<&Window, With<PrimaryWindow>>,
     hover: Res<HoverMap>,
@@ -139,7 +140,6 @@ fn sync_shortcut_gates(
 ) {
     let game_shortcuts = *screen.get() == LocalScreen::Game
         && *control != LocalControl::Loading
-        && !control.item_space_open()
         && controls.capture.is_none();
     let primary_on_ui = *control != LocalControl::Playing
         && hover
@@ -150,8 +150,14 @@ fn sync_shortcut_gates(
         let shortcut = shortcuts.get(action.0).expect("shortcut binding owner");
         let blocked = !window.focused
             || (shortcut.configurable_function().is_some() && !game_shortcuts)
+            || (factory.is_some()
+                && matches!(shortcut, Shortcut::DebugOverlay | Shortcut::CycleView))
             || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
-            || (matches!(shortcut, Shortcut::Inventory) && *control == LocalControl::PauseMenu)
+            || (matches!(shortcut, Shortcut::Inventory)
+                && matches!(
+                    *control,
+                    LocalControl::PauseMenu | LocalControl::FactoryMenu
+                ))
             || (*binding == MouseButton::Left.into() && primary_on_ui)
             || (*binding == MouseButton::Right.into() && inventory_pointer.secondary_claimed);
         // Keep evaluating Press on blocked bindings so a held click cannot fire
@@ -192,6 +198,7 @@ fn reserve_shortcut_keys(
 fn route_shortcuts(
     screen: Res<State<LocalScreen>>,
     mut control: ResMut<LocalControl>,
+    factory: Option<Res<FactoryManagerMode>>,
     mut back: ResMut<MenuBack>,
     overlay: Option<Single<&mut DebugOverlay>>,
     view: Option<Single<(&ChildOf, &mut LocalView)>>,
@@ -231,18 +238,25 @@ fn route_shortcuts(
     if *control == LocalControl::Loading {
         return;
     }
-    if let LocalControl::ItemSpace {
-        return_to_game_menu,
-    } = *control
-    {
-        if escape || secondary {
-            *control = if return_to_game_menu {
-                LocalControl::GameMenu {
-                    inventory_open: true,
+    if factory.is_some() {
+        if *control == LocalControl::PauseMenu {
+            back.0 = escape || secondary || game_menu;
+        } else if escape || !window.focused {
+            *control = LocalControl::PauseMenu;
+        } else {
+            match *control {
+                LocalControl::FactoryManager if game_menu => *control = LocalControl::FactoryMenu,
+                LocalControl::FactoryManager if inventory => *control = LocalControl::Inventory,
+                LocalControl::FactoryMenu => back.0 = game_menu || secondary,
+                LocalControl::Inventory if game_menu => *control = LocalControl::FactoryMenu,
+                LocalControl::Inventory if inventory => *control = LocalControl::FactoryManager,
+                LocalControl::Inventory if secondary => {
+                    if !inventory_view.is_some_and(|mut view| view.back()) {
+                        *control = LocalControl::FactoryManager;
+                    }
                 }
-            } else {
-                LocalControl::Inventory
-            };
+                _ => {}
+            }
         }
         return;
     }

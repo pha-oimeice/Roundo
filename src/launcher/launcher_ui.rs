@@ -47,6 +47,7 @@ mod controls;
 mod cursor_motion;
 mod cursor_trail;
 mod directory;
+mod factory_menu;
 mod form;
 mod game_debug;
 mod game_menu;
@@ -92,7 +93,10 @@ impl Plugin for LauncherUiPlugin {
             profiles::ProfilesPlugin,
             remote_servers::RemoteDirectoryPlugin,
         ))
-        .add_plugins(inventory::InventoryUiPlugin)
+        .add_plugins((
+            factory_menu::FactoryMenuPlugin,
+            inventory::InventoryUiPlugin,
+        ))
         .init_resource::<directory::DirectoryFeedback>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_observer(highlight::preserve_button_cursor)
@@ -759,7 +763,7 @@ fn quit_confirmation_dialog_scene(
             --
             @FeathersButton { @caption: bsn! { @caption("Quit") }, @variant: ButtonVariant::Primary }
             InheritableFont { font: confirm_font, font_size: FontSize::Px(16.0) }
-            on(exit_application_on_quit_confirmation)
+            on(exit_application)
         ]
     };
     let contents: Box<dyn SceneList> = Box::new(contents);
@@ -821,7 +825,7 @@ fn dismiss_quit_dialog_and_restore_button_focus(
     focus.set(opener.0, FocusCause::Auto);
 }
 
-fn exit_application_on_quit_confirmation(_: On<Activate>, mut exit: MessageWriter<AppExit>) {
+fn exit_application(_: On<Activate>, mut exit: MessageWriter<AppExit>) {
     exit.write(AppExit::Success);
 }
 
@@ -831,6 +835,17 @@ fn open_option_window(
     control: Res<LocalControl>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     mut panes: Query<(&mut Node, &mut Visibility), (With<LauncherPane>, Without<OptionWindow>)>,
+    manual: Option<
+        Single<
+            (&mut Node, &mut Visibility),
+            (
+                With<pause_menu::ManualPage>,
+                Without<OptionWindow>,
+                Without<LauncherPane>,
+                Without<OptionLauncherSpacer>,
+            ),
+        >,
+    >,
     mut spacer: Single<
         &mut Node,
         (With<OptionLauncherSpacer>, Without<OptionWindow>, Without<LauncherPane>),
@@ -849,6 +864,8 @@ fn open_option_window(
             node.right = px(0);
         }
         LocalScreen::Game if *control == LocalControl::PauseMenu => {
+            let (mut manual, mut visibility) = manual.expect("in-game Manual page").into_inner();
+            show_node(&mut manual, &mut visibility, false);
             spacer.display = Display::None;
             node.right = px(menu_rail::WIDTH_PX);
         }
