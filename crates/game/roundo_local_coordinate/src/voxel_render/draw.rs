@@ -21,6 +21,7 @@ pub(super) fn prepare_view_pipelines(
         &ViewTarget,
         &Msaa,
         bevy::prelude::Has<bevy::prelude::Camera3d>,
+        Option<&RenderLayers>,
     )>,
     pipelines: Res<WorldPipelines>,
     pipeline_cache: Res<PipelineCache>,
@@ -28,7 +29,12 @@ pub(super) fn prepare_view_pipelines(
 ) {
     // Prewarm from actual targets, including the menu's 2D camera. Waiting for
     // an active 3D camera would defer vertex/fragment validation until game entry.
-    for (entity, target, msaa, is_3d) in &views {
+    let world_layer = RenderLayers::default();
+    for (entity, target, msaa, is_3d, layers) in &views {
+        if layers.is_some_and(|layers| !layers.intersects(&world_layer)) {
+            commands.entity(entity).remove::<WorldViewPipeline>();
+            continue;
+        }
         let key = (target.main_texture_format(), msaa.samples());
         let id = *view_pipelines.0.entry(key).or_insert_with(|| {
             pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {

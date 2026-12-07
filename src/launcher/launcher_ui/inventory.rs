@@ -101,14 +101,19 @@ impl GridView {
         DVec2::splat((self.visible_span - 1.0) * 0.5) - self.center
     }
 
+    fn grid_point(&self, normalized: Vec2) -> DVec2 {
+        // In grid space the upper-left corner of a cell is an integer point.
+        normalized.as_dvec2() * self.visible_span + self.center + 0.5
+    }
+
     pub(super) fn back(&mut self) -> bool {
         self.modify.take().is_some() || self.gesture.take().is_some()
     }
 
-    fn drawing_rectangle(&self) -> bool {
+    fn selecting_area(&self) -> bool {
         self.gesture
             .as_ref()
-            .is_some_and(interaction::Gesture::drawing_rectangle)
+            .is_some_and(interaction::Gesture::selecting_area)
     }
 
     fn zoom(&mut self, lines: f32) {
@@ -192,6 +197,14 @@ fn sync_inventory(
 ) {
     let show = control.inventory_open();
     let (mut root_node, mut root_visibility) = root.into_inner();
+    if control.item_space_open() {
+        // Keep the open item menu and scroll state for the return trip.
+        root_visibility.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    if show {
+        root_visibility.set_if_neq(Visibility::Inherited);
+    }
     let (mut view, mut node, mut visibility, computed) = viewport.into_inner();
     if show != (root_node.display != Display::None) {
         if show {
@@ -214,7 +227,7 @@ fn sync_inventory(
     if show_grid != (node.display != Display::None) {
         show_node(&mut node, &mut visibility, show_grid);
     }
-    if show_grid && !view.drawing_rectangle() && view.visible_span != f64::from(view.target_cells) {
+    if show_grid && !view.selecting_area() && view.visible_span != f64::from(view.target_cells) {
         view.advance_zoom(time.delta_secs_f64(), computed.size().x);
     }
 }
@@ -228,7 +241,7 @@ fn zoom(
     let lines = event.to_lines(&pixels_per_line).y;
     if control.inventory_open()
         && view.modify.is_none()
-        && !view.drawing_rectangle()
+        && !view.selecting_area()
         && lines.is_finite()
         && lines != 0.0
     {

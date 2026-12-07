@@ -19,6 +19,7 @@ roundo_local_coordinate.workspace = true
 roundo_marionette.workspace = true
 roundo_player.workspace = true
 roundo_rendering.workspace = true
+roundo_space.workspace = true
 uuid.workspace = true
 
 [features]
@@ -126,3 +127,4 @@ roundo_marionette = { path = "crates/game/roundo_marionette" }
 roundo_rendering = { path = "crates/roundo_rendering" }
 roundo_player = { path = "crates/game/roundo_player" }
 roundo_local_coordinate = { path = "crates/game/roundo_local_coordinate" }
+roundo_space = { path = "crates/game/roundo_space" }

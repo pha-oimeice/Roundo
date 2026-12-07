@@ -33,6 +33,7 @@ use crate::{
     PcgRenderView, VoxelChunkSvo, local_coordinate::RenderChunkCache,
 };
 use bevy::{
+    camera::visibility::RenderLayers,
     core_pipeline::{
         core_3d::main_opaque_pass_3d,
         schedule::{Core3d, Core3dSystems},

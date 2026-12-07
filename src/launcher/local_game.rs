@@ -44,6 +44,7 @@ use super::{
 
 mod animation;
 mod debug_bodies;
+mod item_space_view;
 mod model;
 pub(super) mod player_inventory;
 mod view;
@@ -54,6 +55,8 @@ use animation::{
 };
 pub(super) use debug_bodies::OwnedConceptBodies;
 use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
+use item_space_view::ItemSpaceViewPlugin;
+pub(super) use item_space_view::enter_item_space;
 pub(super) use model::AvatarModelSelection;
 use model::{CharacterModelAssets, begin_avatar_session, prepare_avatar_switch};
 pub(super) use view::LocalView;
@@ -81,9 +84,16 @@ pub(super) enum LocalControl {
         inventory_open: bool,
     },
     Inventory,
+    ItemSpace {
+        return_to_game_menu: bool,
+    },
 }
 
 impl LocalControl {
+    pub(super) fn item_space_open(self) -> bool {
+        matches!(self, Self::ItemSpace { .. })
+    }
+
     pub(super) fn game_menu_open(self) -> bool {
         matches!(self, Self::GameMenu { .. })
     }
@@ -155,6 +165,7 @@ impl Plugin for LocalGamePlugin {
                 LocalCoordinateServerPlugin::without_startup_coordinates(),
                 WorldInteractionPlugin::new(WorldInteractionRuntimeBudgets::new(edits, physics)),
                 EnhancedInputPlugin,
+                ItemSpaceViewPlugin,
             ))
             .add_observer(retire_debug_bodies_with_player)
             .add_input_context::<LocalCharacter>()
@@ -559,12 +570,15 @@ fn sync_character_context(
 }
 
 pub(super) fn sync_capture(
-    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+    cursor: Single<(&mut CursorOptions, &Window), With<PrimaryWindow>>,
     control: Res<LocalControl>,
     character: Query<(), With<LocalCharacter>>,
 ) {
     if !character.is_empty() {
-        set_cursor(&mut cursor, *control == LocalControl::Playing);
+        let (mut cursor, window) = cursor.into_inner();
+        let captured =
+            *control == LocalControl::Playing || (control.item_space_open() && window.focused);
+        set_cursor(&mut cursor, captured);
     }
 }
 

@@ -8,9 +8,12 @@ use bevy::{
 
 use super::{
     GridView, PlacedItem, SELECTION_COLOR,
-    items::{ItemSelection, ItemTile, item_bounds},
+    items::{ItemSelection, ItemTile},
 };
-use crate::launcher::launcher_ui::{DIVIDER, SIDEBAR, show_node};
+use crate::launcher::{
+    launcher_ui::{DIVIDER, SIDEBAR, show_node},
+    local_game::enter_item_space,
+};
 
 #[derive(Clone, Copy, Component)]
 enum ItemPane {
@@ -22,10 +25,10 @@ enum ItemPane {
 struct ItemPaneText(ItemPane);
 
 #[derive(Component)]
-struct GridPreview;
+struct SelectionPreview;
 
 #[derive(Component)]
-struct CreationNotice;
+struct InventoryNotice;
 
 pub(super) fn spawn(commands: &mut Commands, root: Entity, viewport: Entity, font: &Handle<Font>) {
     for (kind, title, width) in [
@@ -70,25 +73,32 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, viewport: Entity, fon
                 Node { align_self: AlignSelf::Start }
                 on(close_modify)
             });
+            commands.spawn_scene(bsn! {
+                @FeathersButton { @caption: bsn! { @caption("Enter Space") } }
+                ChildOf(pane)
+                InheritableFont { font: {font.clone()}, font_size: FontSize::Px(16.0) }
+                Node { align_self: AlignSelf::Start }
+                on(visit_item_space)
+            });
         }
     }
     commands.spawn((
         ChildOf(viewport),
-        GridPreview,
+        SelectionPreview,
         Node {
             display: Display::None,
             position_type: PositionType::Absolute,
             border: UiRect::all(px(1)),
             ..Default::default()
         },
-        BackgroundColor::default(),
-        BorderColor::default(),
+        BackgroundColor(SELECTION_COLOR.with_alpha(0.15)),
+        BorderColor::all(SELECTION_COLOR),
         ZIndex(i32::MAX - 1),
         Pickable::IGNORE,
     ));
     commands.spawn((
         ChildOf(viewport),
-        CreationNotice,
+        InventoryNotice,
         label(font, "", 14.0),
         Node {
             display: Display::None,
@@ -122,6 +132,26 @@ fn label(font: &Handle<Font>, text: &str, size: f32) -> (Text, TextFont, TextLay
 
 fn close_modify(_: On<Activate>, mut view: Single<&mut GridView>) {
     view.modify = None;
+    view.notice = None;
+}
+
+fn visit_item_space(_: On<Activate>, view: Single<(Entity, &GridView)>, mut commands: Commands) {
+    let (viewport, view) = *view;
+    let Some(selected) = &view.modify else { return };
+    let (id, instance) = (selected.id, selected.instance.clone());
+    commands.queue(move |world: &mut World| {
+        if !world
+            .get::<GridView>(viewport)
+            .and_then(|view| view.modify.as_ref())
+            .is_some_and(|selected| selected.id == id && selected.instance == instance)
+        {
+            return;
+        }
+        let result = enter_item_space(world, id, &instance);
+        if let Some(mut view) = world.get_mut::<GridView>(viewport) {
+            view.notice = result.err();
+        }
+    });
 }
 
 #[derive(SystemParam)]
@@ -136,27 +166,23 @@ pub(super) struct Panels<'w, 's> {
         ),
         Without<ItemTile>,
     >,
-    details: Query<'w, 's, (&'static ItemPaneText, &'static mut Text), Without<CreationNotice>>,
+    details: Query<'w, 's, (&'static ItemPaneText, &'static mut Text), Without<InventoryNotice>>,
     preview: Single<
         'w,
         's,
+        &'static mut Node,
         (
-            &'static mut Node,
-            &'static mut BackgroundColor,
-            &'static mut BorderColor,
-        ),
-        (
-            With<GridPreview>,
+            With<SelectionPreview>,
             Without<ItemPane>,
             Without<ItemTile>,
-            Without<CreationNotice>,
+            Without<InventoryNotice>,
         ),
     >,
     notice: Single<
         'w,
         's,
         (&'static mut Node, &'static mut Text),
-        (With<CreationNotice>, Without<ItemPane>, Without<ItemTile>),
+        (With<InventoryNotice>, Without<ItemPane>, Without<ItemTile>),
     >,
 }
 
@@ -187,7 +213,14 @@ impl Panels<'_, '_> {
                 }
                 ItemPane::Modify if view.modify.is_some() => {
                     let details = match modified {
-                        Some(item) => item_details(item),
+                        Some(item) => {
+                            let details = item_details(item);
+                            if let Some(notice) = &view.notice {
+                                format!("{details}\n\n{notice}")
+                            } else {
+                                details
+                            }
+                        }
                         None => entries
                             .err()
                             .unwrap_or("This item is no longer in the inventory.")
@@ -198,29 +231,15 @@ impl Panels<'_, '_> {
                 _ => {}
             }
         }
-        let (node, fill, border) = &mut *self.preview;
-        let mut notice = view.notice.clone().unwrap_or_default();
-        let preview = view.gesture.as_ref().and_then(|gesture| {
-            if let Some(placement) = gesture.creation_box() {
-                let color = match entries.and_then(|items| placement.validate_creation(items)) {
-                    Ok(()) => {
-                        notice = format!("{} × {}", placement.size.x, placement.size.y);
-                        Color::srgb_u8(121, 221, 167)
-                    }
-                    Err(error) => {
-                        notice = error.to_owned();
-                        Color::srgb_u8(235, 118, 118)
-                    }
-                };
-                let (min, end) = item_bounds(view, placement);
-                Some((min, end, color, 0.3))
-            } else {
-                let area = gesture.selection_box()?;
-                let origin = view.origin_offset();
-                Some((origin + area.min, origin + area.end, SELECTION_COLOR, 0.15))
-            }
-        });
-        if let Some((min, end, color, opacity)) = preview {
+        let node = &mut *self.preview;
+        let selection = view
+            .gesture
+            .as_ref()
+            .and_then(|gesture| gesture.selection_box());
+        if let Some(area) = selection {
+            let origin = view.origin_offset();
+            let min = origin + area.min;
+            let end = origin + area.end;
             let scale = 100.0 / view.visible_span;
             node.set_if_neq(Node {
                 position_type: PositionType::Absolute,
@@ -231,12 +250,11 @@ impl Panels<'_, '_> {
                 border: UiRect::all(px(1)),
                 ..Default::default()
             });
-            fill.set_if_neq(BackgroundColor(color.with_alpha(opacity)));
-            border.set_if_neq(BorderColor::all(color));
         } else if node.display != Display::None {
             node.display = Display::None;
         }
         let (node, text) = &mut *self.notice;
+        let notice = view.notice.as_deref().unwrap_or_default();
         let display = if notice.is_empty() {
             Display::None
         } else {

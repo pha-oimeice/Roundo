@@ -54,7 +54,7 @@ impl Function {
         Self::CycleView,
     ];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Left => MOVE_LEFT_FUNCTION,
             Self::Right => MOVE_RIGHT_FUNCTION,

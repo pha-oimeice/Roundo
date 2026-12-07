@@ -494,7 +494,7 @@ fn selection_group(
 }
 
 pub(super) fn world_compute(
-    view: ViewQuery<(&ExtractedView, &ExtractedCamera, &ViewUniformOffset)>,
+    view: ViewQuery<(&ViewUniformOffset, &WorldViewPipeline)>,
     view_bind_group: Res<WorldViewBindGroup>,
     views: Query<&ExtractedView, bevy::prelude::With<WorldViewPipeline>>,
     extracted: Res<ExtractedChunks>,
@@ -518,11 +518,8 @@ pub(super) fn world_compute(
                 .clear_buffer(&layer.segment_counts, 0, None);
         }
     }
-    let (view, _, view_offset) = view.into_inner();
-    let mut active_views = views.iter().collect::<Vec<_>>();
-    if active_views.is_empty() {
-        active_views.push(view);
-    }
+    let (view_offset, _) = view.into_inner();
+    let active_views = views.iter().collect::<Vec<_>>();
     let (
         Some(boundary),
         Some(reset),

@@ -31,10 +31,6 @@ enum Action {
         moved: bool,
     },
     Modify(ItemSelection),
-    Draw {
-        first: IVec2,
-        current: Option<IVec2>,
-    },
     SelectArea {
         first: DVec2,
         current: Option<DVec2>,
@@ -71,8 +67,8 @@ impl SelectionBox {
 }
 
 impl Gesture {
-    pub(super) fn drawing_rectangle(&self) -> bool {
-        matches!(self.action, Action::Draw { .. } | Action::SelectArea { .. })
+    pub(super) fn selecting_area(&self) -> bool {
+        matches!(self.action, Action::SelectArea { .. })
     }
 
     pub(super) fn selection_box(&self) -> Option<SelectionBox> {
@@ -85,51 +81,55 @@ impl Gesture {
         }
     }
 
-    pub(super) fn creation_box(&self) -> Option<Placement> {
-        match self.action {
-            Action::Draw {
-                first,
-                current: Some(current),
-            } => Placement::between(first, current),
+    pub(super) fn active_item_drag(&self) -> Option<&ItemDrag> {
+        match &self.action {
+            Action::Browse {
+                drag: Some(Drag::Item(item)),
+                moved: true,
+                ..
+            } => Some(item),
             _ => None,
         }
     }
 
-    fn follow(
-        &mut self,
-        view: &mut GridView,
-        inventory: &mut LocalInventory,
-        delta: DVec2,
-        hit: Option<GridHit>,
-    ) -> Result<(), String> {
+    fn follow(&mut self, view: &mut GridView, delta: DVec2, pointer: Vec2, hit: Option<GridHit>) {
         match &mut self.action {
-            Action::Browse { drag, moved, .. } if delta != DVec2::ZERO => match drag {
-                Some(Drag::Pan) => {
+            Action::Browse { drag, moved, .. } => match drag {
+                Some(Drag::Pan) if delta != DVec2::ZERO => {
                     view.center -= delta;
                     *moved = true;
                 }
-                Some(Drag::Item(item)) => *moved |= item.follow(delta, inventory)?,
-                None => {}
+                Some(Drag::Item(item)) if item.pointer != pointer => {
+                    item.pointer = pointer;
+                    *moved = true;
+                }
+                _ => {}
             },
-            Action::Draw { current, .. } => *current = hit.map(|hit| hit.cell),
             Action::SelectArea { current, .. } => *current = hit.map(|hit| hit.point),
             _ => {}
         }
-        Ok(())
     }
 
     fn finish(
         self,
         view: &mut GridView,
         inventory: &mut LocalInventory,
-        hit: GridHit,
+        pointer: Vec2,
+        hit: Option<GridHit>,
     ) -> Result<(), String> {
+        if let Action::Browse {
+            drag: Some(Drag::Item(item)),
+            moved,
+            ..
+        } = &self.action
+            && (*moved || item.pointer != pointer)
+        {
+            let hit =
+                hit.ok_or_else(|| "Drop items on a valid inventory grid position".to_owned())?;
+            return item.drop_at(hit.point, inventory);
+        }
+        let Some(hit) = hit else { return Ok(()) };
         match self.action {
-            Action::Draw { first, .. } => {
-                let placement = Placement::between(first, hit.cell)
-                    .ok_or_else(|| "The selection exceeds the item coordinate range".to_owned())?;
-                inventory.create_item(placement)?;
-            }
             Action::SelectArea { first, .. } => {
                 if let Some(area) = SelectionBox::between(first, hit.point) {
                     view.selected = inventory
@@ -263,31 +263,22 @@ pub(super) fn route_pointer(
                 }
                 view.notice = None;
                 begin(
-                    button,
-                    context,
-                    inspect,
-                    move_item,
-                    pan,
-                    hit,
-                    &view,
-                    &mut inventory,
+                    button, context, inspect, move_item, pan, point, hit, &view, &inventory,
                 )
                 .map(|gesture| view.gesture = gesture)
             }
             PointerAction::Move { delta } => {
+                if !point.is_finite() || !delta.is_finite() {
+                    continue;
+                }
                 let Some(mut gesture) = view.gesture.take() else {
                     continue;
                 };
-                if !delta.is_finite() {
-                    continue;
-                }
                 let delta = (inverse.transform_vector2(delta * scale) / node.size()).as_dvec2()
                     * view.visible_span;
-                let result = gesture.follow(&mut view, &mut inventory, delta, hit);
-                if result.is_ok() {
-                    view.gesture = Some(gesture);
-                }
-                result
+                gesture.follow(&mut view, delta, point, hit);
+                view.gesture = Some(gesture);
+                Ok(())
             }
             PointerAction::Release(button)
                 if view
@@ -296,7 +287,7 @@ pub(super) fn route_pointer(
                     .is_some_and(|gesture| gesture.button == button) =>
             {
                 let gesture = view.gesture.take().expect("matched inventory gesture");
-                hit.map_or(Ok(()), |hit| gesture.finish(&mut view, &mut inventory, hit))
+                gesture.finish(&mut view, &mut inventory, point, hit)
             }
             PointerAction::Cancel => {
                 view.gesture = None;
@@ -317,9 +308,10 @@ fn begin(
     inspect: bool,
     move_item: bool,
     pan: bool,
+    pointer: Vec2,
     hit: Option<GridHit>,
     view: &GridView,
-    inventory: &mut LocalInventory,
+    inventory: &LocalInventory,
 ) -> Result<Option<Gesture>, String> {
     let cell = hit.map(|hit| hit.cell);
     let entries = (cell.is_some() && (context || inspect || move_item))
@@ -329,15 +321,10 @@ fn begin(
         .zip(entries.as_deref())
         .and_then(|(cell, entries)| pick_item(cell, entries));
     let action = if context {
-        let first =
-            cell.ok_or_else(|| "The cursor is outside the item coordinate range".to_owned())?;
-        match occupied {
-            Some(item) => Action::Modify(ItemSelection::from(item)),
-            None => Action::Draw {
-                first,
-                current: Some(first),
-            },
-        }
+        let Some(item) = occupied else {
+            return Ok(None);
+        };
+        Action::Modify(ItemSelection::from(item))
     } else if inspect
         && occupied.is_none()
         && let Some(hit) = hit
@@ -348,8 +335,11 @@ fn begin(
         }
     } else {
         let drag = occupied
+            .zip(hit)
             .filter(|_| move_item)
-            .map(|item| Drag::Item(ItemDrag::begin(item, &view.selected)))
+            .map(|(item, hit)| {
+                Drag::Item(ItemDrag::begin(item, &view.selected, hit.point, pointer))
+            })
             .or_else(|| pan.then_some(Drag::Pan));
         if drag.is_none() && !inspect {
             return Ok(None);
@@ -365,8 +355,7 @@ fn begin(
 }
 
 fn grid_hit(view: &GridView, normalized: Vec2) -> Option<GridHit> {
-    // Use edge coordinates, where a cell's upper-left corner is an integer.
-    let point = normalized.as_dvec2() * view.visible_span + view.center + 0.5;
+    let point = view.grid_point(normalized);
     let cell = point.floor();
     (cell.cmpge(DVec2::splat(f64::from(i32::MIN))).all()
         && cell.cmple(DVec2::splat(f64::from(i32::MAX))).all())

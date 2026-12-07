@@ -139,6 +139,7 @@ fn sync_shortcut_gates(
 ) {
     let game_shortcuts = *screen.get() == LocalScreen::Game
         && *control != LocalControl::Loading
+        && !control.item_space_open()
         && controls.capture.is_none();
     let primary_on_ui = *control != LocalControl::Playing
         && hover
@@ -228,6 +229,21 @@ fn route_shortcuts(
         return;
     }
     if *control == LocalControl::Loading {
+        return;
+    }
+    if let LocalControl::ItemSpace {
+        return_to_game_menu,
+    } = *control
+    {
+        if escape || secondary {
+            *control = if return_to_game_menu {
+                LocalControl::GameMenu {
+                    inventory_open: true,
+                }
+            } else {
+                LocalControl::Inventory
+            };
+        }
         return;
     }
     if debug_overlay {

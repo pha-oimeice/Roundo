@@ -91,7 +91,10 @@ fn sync_pause_menu(
             focus.set(*resume, FocusCause::Auto);
             cursor.slide_to(*resume);
         }
-        LocalControl::Playing | LocalControl::GameMenu { .. } | LocalControl::Inventory => {
+        LocalControl::Playing
+        | LocalControl::GameMenu { .. }
+        | LocalControl::Inventory
+        | LocalControl::ItemSpace { .. } => {
             if node.display != Display::None {
                 show_node(&mut node, &mut visibility, false);
                 close_option_window(option);

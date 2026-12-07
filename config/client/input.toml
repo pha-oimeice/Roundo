@@ -65,7 +65,7 @@ display_name = "Inspect or Select Inventory Items"
 functions = ["roundo.inventory-inspect"]
 
 [input_slots.inventory-context]
-display_name = "Modify or Create Inventory Item"
+display_name = "Modify Inventory Item"
 functions = ["roundo.inventory-context"]
 
 [input_slots.debug-overlay]

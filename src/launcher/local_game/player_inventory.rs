@@ -10,10 +10,11 @@ use roundo_infrastructure::user_config::ConfigDirectory;
 use roundo_inventory::{Inventories, InventoryHandle, ItemId};
 use roundo_items::{
     ItemData, ItemDataBuilder, ItemDataKey, ItemDefinitions, ItemIdRange, ItemInstanceId,
-    ItemIssuer, ItemLifecycle, ItemModifyAccess, ItemPublisher, ItemReadAccess, ItemRuntimeSetup,
-    ItemSchema, ItemWrites, SpecializedShape, install_items,
+    ItemIssuer, ItemLifecycle, ItemModifyAccess, ItemPublisher, ItemReadAccess, ItemReads,
+    ItemRuntimeSetup, ItemSchema, ItemWrites, SpecializedShape, install_items,
 };
 use roundo_player::PlayerRegistry;
+use roundo_space::{DimensionProjection, Space};
 
 use super::LocalPlayer;
 
@@ -36,68 +37,62 @@ impl Placement {
         cell.cmpge(min).all() && cell.cmplt(end).all()
     }
 
+    pub(in crate::launcher) fn translated(self, delta: I64Vec2) -> Option<Self> {
+        let position = self.position.as_i64vec2().checked_add(delta)?;
+        Some(Self {
+            position: IVec2::new(
+                i32::try_from(position.x).ok()?,
+                i32::try_from(position.y).ok()?,
+            ),
+            ..self
+        })
+    }
+
     fn overlaps(self, other: Self) -> bool {
         let (min, end) = self.bounds();
         let (other_min, other_end) = other.bounds();
         min.cmplt(other_end).all() && other_min.cmplt(end).all()
     }
-
-    pub(in crate::launcher) fn between(first: IVec2, last: IVec2) -> Option<Self> {
-        let size = (first.as_i64vec2() - last.as_i64vec2()).abs();
-        Some(Self {
-            position: first.min(last),
-            size: UVec2::new(
-                u32::try_from(size.x + 1).ok()?,
-                u32::try_from(size.y + 1).ok()?,
-            ),
-        })
-    }
-
-    pub(in crate::launcher) fn validate_creation(
-        self,
-        occupied: &[PlacedItem],
-    ) -> Result<(), &'static str> {
-        // New items are limited by the selection rule, not the general Placement schema.
-        const MAX_SIDE: u32 = 5;
-        if !self.size.cmpgt(UVec2::ZERO).all() || !self.size.cmple(UVec2::splat(MAX_SIDE)).all() {
-            return Err("New items must be between 1 and 5 cells on each axis.");
-        }
-        let (_, end) = self.bounds();
-        if end.cmpgt(I64Vec2::splat(i64::from(i32::MAX) + 1)).any() {
-            return Err("The selection exceeds the item coordinate range.");
-        }
-        if occupied.iter().any(|item| self.overlaps(item.placement)) {
-            return Err("The selection contains occupied cells.");
-        }
-        Ok(())
-    }
 }
 
-impl roundo_items::__private::Sealed for Placement {}
+#[derive(Clone)]
+struct InventoryItem {
+    placement: Placement,
+    projection: DimensionProjection,
+}
 
-impl ItemData for Placement {
+impl roundo_items::__private::Sealed for InventoryItem {}
+
+impl ItemData for InventoryItem {
     type Shape = SpecializedShape;
-    const KEY: ItemDataKey = ItemDataKey::from_source("roundo.inventory.placement.v1");
+    const KEY: ItemDataKey = ItemDataKey::from_source("roundo.inventory.projected-item.v1");
 
     fn validate(&self) -> bool {
-        self.size.cmpgt(UVec2::ZERO).all()
+        self.projection.atom_dimensions == 0 && self.placement.size.cmpgt(UVec2::ZERO).all()
     }
 }
 
-// Initial instance data for local joins, not item definitions or item types.
-const DUMMY_PLACEMENTS: [Placement; 2] = [
-    Placement {
-        position: IVec2::new(-4, -2),
-        size: UVec2::splat(3),
-    },
-    Placement {
-        position: IVec2::new(2, 1),
-        size: UVec2::splat(2),
-    },
+// Initial instance data for local joins: (inventory footprint, inner dimension count).
+const DUMMY_ITEMS: [(Placement, usize); 2] = [
+    (
+        Placement {
+            position: IVec2::new(-4, -2),
+            size: UVec2::splat(3),
+        },
+        4,
+    ),
+    (
+        Placement {
+            position: IVec2::new(2, 1),
+            size: UVec2::splat(2),
+        },
+        3,
+    ),
 ];
+const DUMMY_SPACE_EDGE: i64 = 8;
 
 #[derive(Resource)]
-struct PlacementSchema(ItemSchema<Placement>);
+struct InventoryItemSchema(ItemSchema<InventoryItem>);
 
 #[derive(Component)]
 struct PlayerInventory {
@@ -105,39 +100,19 @@ struct PlayerInventory {
     grants: HashMap<ItemId, (ItemReadAccess, ItemModifyAccess)>,
 }
 
-impl PlayerInventory {
-    fn publish(
-        &mut self,
-        inventories: &mut Inventories,
-        publisher: &mut ItemPublisher,
-        schema: ItemSchema<Placement>,
-        id: ItemId,
-        placement: Placement,
-    ) -> Result<(), String> {
-        let grants = publisher
-            .publish_held_instance(inventories, self.handle, id, schema, placement)
-            .map_err(|err| err.to_string())?;
-        self.grants.insert(id, grants);
-        Ok(())
-    }
-}
-
 pub(super) fn install_player_items(app: &mut App) {
     let mut builder = ItemDataBuilder::try_new().expect("allocate the local item catalogue");
-    let placement = builder
-        .register::<Placement>()
-        .expect("register the placement source");
+    let schema = builder
+        .register::<InventoryItem>()
+        .expect("register projected inventory items");
     let setup = ItemRuntimeSetup::try_new(ItemDefinitions::empty(), builder)
         .expect("prepare the local item runtime");
     install_items(app, setup).expect("install the local item runtime");
-    app.insert_resource(PlacementSchema(placement));
+    app.insert_resource(InventoryItemSchema(schema));
 }
 
 pub(super) fn reserve_dummy_ids() -> Result<ItemIssuer, String> {
-    reserve_ids(NonZeroUsize::new(DUMMY_PLACEMENTS.len()).expect("local join has dummy items"))
-}
-
-fn reserve_ids(count: NonZeroUsize) -> Result<ItemIssuer, String> {
+    let count = NonZeroUsize::new(DUMMY_ITEMS.len()).expect("local join has dummy items");
     let (first, last) = ConfigDirectory::executable().reserve_item_ids(count)?;
     let range = ItemIdRange::try_new(first, last).map_err(|err| err.to_string())?;
     ItemIssuer::claim_host_reserved(range).map_err(|err| err.to_string())
@@ -149,9 +124,9 @@ pub(super) fn create_player_inventory(
     entity: Entity,
     mut issuer: ItemIssuer,
 ) -> Result<(), String> {
-    let schema = world.resource::<PlacementSchema>().0;
+    let schema = world.resource::<InventoryItemSchema>().0;
     let mut state = SystemState::<(Inventories, ItemPublisher)>::new(world);
-    let (mut inventories, mut publisher) = state.get_mut(world).map_err(|err| err.to_string())?;
+    let (mut inventories, _) = state.get_mut(world).map_err(|err| err.to_string())?;
     let owner = inventories
         .bind_player(player)
         .map_err(|err| err.to_string())?;
@@ -160,10 +135,42 @@ pub(super) fn create_player_inventory(
         handle,
         grants: HashMap::new(),
     };
-    let result = DUMMY_PLACEMENTS.into_iter().try_for_each(|placement| {
-        let id = issuer.issue().map_err(|err| err.to_string())?;
-        inventory.publish(&mut inventories, &mut publisher, schema, id, placement)
-    });
+    let result = DUMMY_ITEMS
+        .into_iter()
+        .try_for_each(|(placement, dimensions)| {
+            let id = issuer.issue().map_err(|err| err.to_string())?;
+            let space =
+                Space::spawn(world, dimensions, DUMMY_SPACE_EDGE).map_err(|err| err.to_string())?;
+            let published = (|| {
+                let projection = space.project(world, 0).map_err(|err| err.to_string())?;
+                let (mut inventories, mut publisher) =
+                    state.get_mut(world).map_err(|err| err.to_string())?;
+                publisher
+                    .publish_held_instance(
+                        &mut inventories,
+                        handle,
+                        id,
+                        schema,
+                        InventoryItem {
+                            placement,
+                            projection,
+                        },
+                    )
+                    .map_err(|err| err.to_string())
+            })();
+            match published {
+                Ok(grants) => {
+                    inventory.grants.insert(id, grants);
+                    Ok(())
+                }
+                Err(error) => {
+                    space
+                        .destroy(world)
+                        .expect("unpublished item space is still live");
+                    Err(error)
+                }
+            }
+        });
     if result.is_ok() {
         world.entity_mut(entity).insert(inventory);
     } else {
@@ -181,14 +188,22 @@ pub(super) fn retire_player_inventory(world: &mut World, entity: Entity) {
 }
 
 fn retire(world: &mut World, inventory: PlayerInventory) {
-    let mut state = SystemState::<ItemLifecycle>::new(world);
-    let mut lifecycle = state
-        .get_mut(world)
-        .expect("local item lifecycle is installed");
+    let schema = world.resource::<InventoryItemSchema>().0;
+    let mut reader = SystemState::<ItemReads>::new(world);
+    let mut lifecycle = SystemState::<ItemLifecycle>::new(world);
     for (item, (read, _)) in inventory.grants {
+        let space = reader
+            .get(world)
+            .expect("local item runtime is installed")
+            .with_specialized(schema, item, &read, |value| value.projection.space.clone())
+            .expect("read the exact local item")
+            .expect("local item has a projected space");
         lifecycle
+            .get_mut(world)
+            .expect("local item lifecycle is installed")
             .destroy(item, read.instance_id())
             .expect("retire the exact local item");
+        space.destroy(world).expect("retire the exact item's space");
     }
     let mut state = SystemState::<Inventories>::new(world);
     let mut inventories = state.get_mut(world).expect("local inventory is installed");
@@ -207,10 +222,10 @@ pub(in crate::launcher) struct PlacedItem {
 pub(in crate::launcher) struct LocalInventory<'w, 's> {
     player: Res<'w, LocalPlayer>,
     registry: Res<'w, PlayerRegistry>,
-    owned: Query<'w, 's, &'static mut PlayerInventory>,
+    owned: Query<'w, 's, &'static PlayerInventory>,
     inventories: Inventories<'w, 's>,
-    items: ParamSet<'w, 's, (ItemWrites<'w, 's>, ItemPublisher<'w, 's>)>,
-    placement: Res<'w, PlacementSchema>,
+    items: ItemWrites<'w, 's>,
+    schema: Res<'w, InventoryItemSchema>,
 }
 
 impl LocalInventory<'_, '_> {
@@ -235,18 +250,21 @@ impl LocalInventory<'_, '_> {
         Ok((entity, inventory.handle))
     }
 
-    pub(in crate::launcher) fn snapshot(&mut self) -> Result<Vec<PlacedItem>, String> {
-        let (entity, handle) = self.active()?;
-        self.snapshot_for(entity, handle)
+    fn read_item<R>(
+        &self,
+        id: ItemId,
+        read: &ItemReadAccess,
+        read_data: impl FnOnce(&InventoryItem) -> R,
+    ) -> Result<R, String> {
+        self.items
+            .with_specialized(self.schema.0, id, read, read_data)
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| format!("Inventory item {id:?} has no projected item data"))
     }
 
-    fn snapshot_for(
-        &mut self,
-        entity: Entity,
-        handle: InventoryHandle,
-    ) -> Result<Vec<PlacedItem>, String> {
+    pub(in crate::launcher) fn snapshot(&self) -> Result<Vec<PlacedItem>, String> {
+        let (entity, handle) = self.active()?;
         let inventory = self.owned.get(entity).map_err(|err| err.to_string())?;
-        let items = self.items.p0();
         self.inventories
             .items(handle)
             .map_err(|err| err.to_string())?
@@ -256,34 +274,32 @@ impl LocalInventory<'_, '_> {
                     .grants
                     .get(&id)
                     .ok_or_else(|| format!("Inventory item {id:?} has no read grant"))?;
-                let placement = items
-                    .with_specialized(self.placement.0, id, read, |value| *value)
-                    .map_err(|err| err.to_string())?
-                    .ok_or_else(|| format!("Inventory item {id:?} has no grid placement"))?;
                 Ok(PlacedItem {
                     id,
                     instance: read.instance_id().clone(),
-                    placement,
+                    placement: self.read_item(id, read, |item| item.placement)?,
                 })
             })
             .collect()
     }
 
-    /// Rechecks occupancy before reserving and publishing a real held item.
-    pub(in crate::launcher) fn create_item(&mut self, placement: Placement) -> Result<(), String> {
+    /// Resolves the current held instance, not a replacement with the same ItemId.
+    pub(super) fn item_space(
+        &self,
+        id: ItemId,
+        expected: &ItemInstanceId,
+    ) -> Result<Space, String> {
         let (entity, handle) = self.active()?;
-        placement.validate_creation(&self.snapshot_for(entity, handle)?)?;
-        let mut inventory = self.owned.get_mut(entity).map_err(|err| err.to_string())?;
-        let id = reserve_ids(NonZeroUsize::MIN)?
-            .issue()
-            .map_err(|err| err.to_string())?;
-        inventory.publish(
-            &mut self.inventories,
-            &mut self.items.p1(),
-            self.placement.0,
-            id,
-            placement,
-        )
+        if self.inventories.holder(id).map_err(|err| err.to_string())? != Some(handle) {
+            return Err("The item is no longer in the local Player's inventory".into());
+        }
+        let inventory = self.owned.get(entity).map_err(|err| err.to_string())?;
+        let (read, _) = inventory
+            .grants
+            .get(&id)
+            .filter(|(read, _)| read.instance_id() == expected)
+            .ok_or_else(|| "The selected item instance is no longer current".to_owned())?;
+        self.read_item(id, read, |item| item.projection.space.clone())
     }
 
     /// Translates the exact held instances together, or leaves all positions unchanged.
@@ -292,19 +308,12 @@ impl LocalInventory<'_, '_> {
         members: &HashMap<ItemId, ItemInstanceId>,
         delta: I64Vec2,
     ) -> Result<(), String> {
+        if members.is_empty() || delta == I64Vec2::ZERO {
+            return Ok(());
+        }
         let (entity, handle) = self.active()?;
         let inventory = self.owned.get(entity).map_err(|err| err.to_string())?;
-        let mut items = self.items.p0();
-        let schema = self.placement.0;
         let mut updates = HashMap::with_capacity(members.len());
-        let coordinate = |current: i32, delta: i64| {
-            i64::from(current)
-                .checked_add(delta)
-                .and_then(|position| i32::try_from(position).ok())
-                .ok_or_else(|| {
-                    "An item destination is outside the grid coordinate range".to_owned()
-                })
-        };
         for (&id, instance) in members {
             if self.inventories.holder(id).map_err(|err| err.to_string())? != Some(handle) {
                 return Err("An item is no longer in the local Player's inventory".into());
@@ -318,18 +327,36 @@ impl LocalInventory<'_, '_> {
                 .ok_or_else(|| {
                     "An item instance or its move grant is no longer current".to_owned()
                 })?;
-            let mut placement = items
-                .with_specialized(schema, id, read, |value| *value)
-                .map_err(|err| err.to_string())?
-                .ok_or_else(|| "An exact item has no grid placement".to_owned())?;
-            placement.position = IVec2::new(
-                coordinate(placement.position.x, delta.x)?,
-                coordinate(placement.position.y, delta.y)?,
-            );
-            updates.insert(id, (modify, placement));
+            let mut item = self.read_item(id, read, InventoryItem::clone)?;
+            item.placement = item.placement.translated(delta).ok_or_else(|| {
+                "An item destination is outside the grid coordinate range".to_owned()
+            })?;
+            updates.insert(id, (modify, item));
         }
-        items
-            .set_specialized_batch(schema, updates)
+        // A shared translation preserves separation within the moving group.
+        // Only its destinations can newly intersect stationary items.
+        for id in self
+            .inventories
+            .items(handle)
+            .map_err(|err| err.to_string())?
+        {
+            if updates.contains_key(&id) {
+                continue;
+            }
+            let (read, _) = inventory
+                .grants
+                .get(&id)
+                .ok_or_else(|| format!("Inventory item {id:?} has no read grant"))?;
+            let stationary = self.read_item(id, read, |item| item.placement)?;
+            if updates
+                .values()
+                .any(|(_, target)| target.placement.overlaps(stationary))
+            {
+                return Err("An item destination overlaps another inventory item".into());
+            }
+        }
+        self.items
+            .set_specialized_batch(self.schema.0, updates)
             .map_err(|err| err.to_string())
     }
 }
