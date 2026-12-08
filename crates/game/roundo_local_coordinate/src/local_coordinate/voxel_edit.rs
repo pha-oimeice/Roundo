@@ -284,7 +284,7 @@ impl LocalVoxelEdits<'_, '_> {
         });
         Ok(id)
     }
-    /// Execution work admission, separate from Life Command acceptance.
+    /// Whether the runtime can admit and commit a voxel edit this tick.
     pub fn can_submit_and_commit(&self) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| {
             runtime.open

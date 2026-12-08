@@ -3,13 +3,11 @@
 //! Allocation counts and memory use are not measured. No latency thresholds.
 
 use bevy::{ecs::system::SystemState, prelude::App};
+use roundo_contracts::PlayerId;
 use roundo_inventory::{
     Inventories, InventoryError, InventoryHandle, InventoryOwner, InventoryPlugin, ItemId,
 };
-use roundo_life::{
-    ConceptBodyFactory, ConceptBodyHandle, ConceptBodyPrototype, LifeRuntimePlugin,
-    close_life_data_catalogue, with_life_administration,
-};
+use roundo_player::{PlayerRegistry, spawn_player};
 use std::{collections::HashSet, hint::black_box, time::Instant};
 
 #[derive(Clone, Copy)]
@@ -87,7 +85,7 @@ fn access<R>(app: &mut App, operation: impl FnOnce(&mut Inventories<'_, '_>) -> 
 
 struct Fixture {
     app: App,
-    bodies: Vec<ConceptBodyHandle>,
+    players: Vec<PlayerId>,
     owners: Vec<InventoryOwner>,
     handles: Vec<InventoryHandle>,
     owner_indices: Vec<usize>,
@@ -98,15 +96,10 @@ struct Fixture {
 
 fn prepare(dataset: Dataset, sample: usize) -> Fixture {
     let mut app = App::new();
-    app.add_plugins((LifeRuntimePlugin::default(), InventoryPlugin));
-    close_life_data_catalogue(&mut app).unwrap();
-    let bodies = with_life_administration(app.world_mut(), |world, admin| {
-        (0..dataset.owner_count)
-            .map(|_| {
-                ConceptBodyFactory::create(world, admin, ConceptBodyPrototype::new(())).unwrap()
-            })
-            .collect::<Vec<_>>()
-    });
+    app.add_plugins(InventoryPlugin);
+    let players = (0..dataset.owner_count)
+        .map(|index| spawn_player(app.world_mut(), format!("fixture-{index}")).unwrap())
+        .collect::<Vec<_>>();
     let owner_indices = (0..dataset.inventory_count)
         .map(|index| match dataset.name {
             "multi" => index / 2,
@@ -116,9 +109,9 @@ fn prepare(dataset: Dataset, sample: usize) -> Fixture {
         })
         .collect::<Vec<_>>();
     let (owners, handles) = access(&mut app, |i| {
-        let owners = bodies
+        let owners = players
             .iter()
-            .map(|&body| i.bind_owner(body).unwrap())
+            .map(|&player| i.bind_player(player).unwrap())
             .collect::<Vec<_>>();
         let handles = owner_indices
             .iter()
@@ -179,7 +172,7 @@ fn prepare(dataset: Dataset, sample: usize) -> Fixture {
     assert_eq!(all.len(), dataset.total_items);
     Fixture {
         app,
-        bodies,
+        players,
         owners,
         handles,
         owner_indices,
@@ -392,18 +385,22 @@ fn measure_sample(dataset: Dataset, sample: usize) -> Vec<Measurement> {
         );
     }
     assert_eq!(assert_state(&mut f, &expected), transferred);
-    let target_body = f.bodies[0];
-    // The timer includes the administration call, actual Factory identity
-    // invalidation, notification, flush, Life/observer work, unwrap and black_box.
-    // It is explicitly NOT a pure inventory-kernel cleanup measurement.
+    let target_player = f.players[0];
+    let entity = f
+        .app
+        .world()
+        .resource::<PlayerRegistry>()
+        .player_entity(target_player)
+        .unwrap();
+    // Includes ECS discard, unregistering the Player and spilling custody to Public.
     let start = Instant::now();
-    with_life_administration(f.app.world_mut(), |world, admin| {
-        black_box(ConceptBodyFactory::remove(world, admin, target_body).unwrap());
-    });
+    assert!(black_box(f.app.world_mut().despawn(entity)));
+    f.app.world_mut().flush();
     let cleanup_ns = start.elapsed().as_nanos();
-    assert!(!ConceptBodyFactory::is_live(f.app.world(), target_body));
-    for &body in &f.bodies[1..] {
-        assert!(ConceptBodyFactory::is_live(f.app.world(), body));
+    let registry = f.app.world().resource::<PlayerRegistry>();
+    assert_eq!(registry.player_entity(target_player), None);
+    for &player in &f.players[1..] {
+        assert!(registry.player_entity(player).is_some());
     }
     let mut cleaned = transferred;
     cleaned.items[0] = Err(InventoryError::InvalidInventory);
@@ -422,7 +419,10 @@ fn measure_sample(dataset: Dataset, sample: usize) -> Vec<Measurement> {
     assert_eq!(spilled.len(), dataset.target_items);
     assert_eq!(checksum(spilled), target_checksum);
     access(&mut f.app, |i| {
-        assert_eq!(i.bind_owner(target_body), Err(InventoryError::OwnerNotLive));
+        assert_eq!(
+            i.bind_player(target_player),
+            Err(InventoryError::OwnerNotLive)
+        );
         assert_eq!(i.create(f.owners[0]), Err(InventoryError::OwnerNotLive));
         for &h in &f.handles[..2] {
             assert_eq!(i.remove(h), Err(InventoryError::InvalidInventory));
@@ -459,11 +459,11 @@ fn measure_sample(dataset: Dataset, sample: usize) -> Vec<Measurement> {
             "two_typed_owned_snapshots_including_allocation_result_unwrap_and_black_box",
         ),
         (
-            "factory_remove_target_owner",
+            "discard_target_player",
             1,
             cleanup_ns,
             target_checksum,
-            "life_administration_factory_identity_invalidation_notification_flush_life_observer_public_spill_result_unwrap_black_box_not_pure_kernel",
+            "ecs_despawn_player_unregister_observer_public_spill_and_flush_not_pure_kernel",
         ),
     ];
     phases
@@ -507,7 +507,7 @@ fn validate_report(report: &[Measurement]) {
                 "holder",
                 "transfer",
                 "items",
-                "factory_remove_target_owner",
+                "discard_target_player",
             ];
             let counts = [
                 dataset.total_items,

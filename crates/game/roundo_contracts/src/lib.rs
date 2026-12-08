@@ -1,8 +1,5 @@
 //! Shared World-local game values.
 
-mod attributes;
-pub use attributes::{AttributeId, InvalidAttributeId};
-
 macro_rules! identifier {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]

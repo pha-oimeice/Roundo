@@ -9,8 +9,4 @@ pub(super) const PROFILE: &str = "🔐";
 pub(super) const SEARCH: &str = "🔍";
 
 pub(super) const AVATAR: &str = "🎩";
-pub(super) const LIFE: &str = "🌱";
-pub(super) const INTENT: &str = "🧠";
-pub(super) const EXECUTION: &str = "❤";
-pub(super) const RECORD: &str = "📕";
 pub(super) const MANUAL: &str = "📖";

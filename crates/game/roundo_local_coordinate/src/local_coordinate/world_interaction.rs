@@ -131,9 +131,9 @@ impl Runtime {
     }
 }
 
-/// Installs management only: no coordinate, Life, Body, application or demand is
-/// created and no existing interest/anchor is replaced. Readiness requires
-/// independently installed generation/physics capabilities and current sources.
+/// Installs management without creating coordinates or demands, or replacing
+/// existing interests or anchors. Readiness requires independently installed
+/// generation/physics capabilities and current sources.
 pub struct WorldInteractionPlugin {
     budgets: WorldInteractionRuntimeBudgets,
 }

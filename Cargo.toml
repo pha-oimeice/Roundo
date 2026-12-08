@@ -14,7 +14,6 @@ roundo_creature.workspace = true
 roundo_infrastructure.workspace = true
 roundo_inventory.workspace = true
 roundo_items.workspace = true
-roundo_life.workspace = true
 roundo_local_coordinate.workspace = true
 roundo_marionette.workspace = true
 roundo_player.workspace = true
@@ -34,10 +33,8 @@ members = [
     "crates/game/roundo_creature",
     "crates/game/roundo_marionette",
     "crates/game/roundo_local_coordinate",
-    "crates/game/roundo_life",
     "crates/game/roundo_inventory",
     "crates/game/roundo_items",
-    "crates/game/roundo_economy",
     "crates/roundo_infrastructure",
     "crates/roundo_infrastructure/roundo_cli",
     "crates/roundo_infrastructure/roundo_cli/proc_macro",
@@ -120,7 +117,6 @@ roundo_user_config = { path = "crates/roundo_infrastructure/roundo_user_config" 
 roundo_contracts = { path = "crates/game/roundo_contracts" }
 roundo_controller = { path = "crates/game/roundo_controller" }
 roundo_creature = { path = "crates/game/roundo_creature" }
-roundo_life = { path = "crates/game/roundo_life" }
 roundo_inventory = { path = "crates/game/roundo_inventory" }
 roundo_items = { path = "crates/game/roundo_items" }
 roundo_marionette = { path = "crates/game/roundo_marionette" }

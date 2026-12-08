@@ -13,16 +13,14 @@ use bevy_enhanced_input::prelude::*;
 use roundo_contracts::PlayerId;
 use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
-    ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, Crouch, Dash, EnvironmentSample,
-    GroundActions, GroundLocomotion, KinematicVelocity, LocalMovementView,
-    TestExecutionBodyPrototype,
+    ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, CreaturePrototype, Crouch, Dash,
+    EnvironmentSample, GroundActions, GroundLocomotion, KinematicVelocity, LocalMovementView,
 };
 use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
     user_config::{CharacterActionConfig, LauncherEntryId, LocalTerrainAlgorithm},
 };
 use roundo_inventory::InventoryPlugin;
-use roundo_life::{LifeInstances, LifeRuntimePlugin};
 use roundo_local_coordinate::{
     CHUNK_EDGE_LENGTH, CoordinateIncarnation, DEFAULT_PCG_LOCAL_COORDINATE_ID,
     LocalCoordinateServerPlugin, LocalCoordinateServerSet, LocalPhysicsDemands, PcgLocalCoordinate,
@@ -43,7 +41,6 @@ use super::{
 };
 
 mod animation;
-mod debug_bodies;
 mod item_space_view;
 mod model;
 pub(super) mod player_inventory;
@@ -53,8 +50,6 @@ use animation::{
     CharacterAnimationMotion, apply_character_look, on_dash, on_dash_end, play_character_motion,
     sample_character_motion,
 };
-pub(super) use debug_bodies::OwnedConceptBodies;
-use debug_bodies::{DebugJoinBodies, create_debug_join_bodies, retire_debug_bodies_with_player};
 use item_space_view::ItemSpaceViewPlugin;
 pub(super) use item_space_view::{FactoryManagerMode, enter_item_space, exit_item_space};
 pub(super) use model::AvatarModelSelection;
@@ -153,7 +148,6 @@ impl Plugin for LocalGamePlugin {
             .init_resource::<LocalTerrain>()
             .add_plugins((
                 PhysicsPlugins::default(),
-                LifeRuntimePlugin::default(),
                 InventoryPlugin,
                 CreatureMotionPlugin,
                 ControllerLifecyclePlugin,
@@ -162,7 +156,6 @@ impl Plugin for LocalGamePlugin {
                 EnhancedInputPlugin,
                 ItemSpaceViewPlugin,
             ))
-            .add_observer(retire_debug_bodies_with_player)
             .add_input_context::<LocalCharacter>()
             .add_systems(
                 OnEnter(LocalScreen::Game),
@@ -196,7 +189,7 @@ impl Plugin for LocalGamePlugin {
                 Update,
                 (
                     follow_terrain,
-                    activate_local_execution_body,
+                    activate_local_character,
                     finish_local_activation,
                     prepare_avatar_switch,
                 )
@@ -211,17 +204,16 @@ impl Plugin for LocalGamePlugin {
                     (verify_motion_coverage, project_intent)
                         .chain()
                         .after(StaticChunkBarrierSync)
-                        .before(CreatureMotionSet::Commit),
+                        .before(CreatureMotionSet),
                     sample_character_motion
-                        .after(CreatureMotionSet::Commit)
+                        .after(CreatureMotionSet)
                         .run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
                 )
                     .run_if(in_state(LocalScreen::Game)),
             )
             .configure_sets(
                 FixedUpdate,
-                CreatureMotionSet::Commit
-                    .run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
+                CreatureMotionSet.run_if(|terrain: Res<LocalTerrain>| terrain.ready_for_motion),
             )
             .add_systems(
                 PostUpdate,
@@ -291,7 +283,6 @@ pub(super) fn start_local_player(
         world.flush();
         return Err(format!("Cannot create the local Player inventory: {error}"));
     }
-    create_debug_join_bodies(world, owner);
     world.insert_resource(LocalPlayer { id });
     Ok(())
 }
@@ -306,7 +297,7 @@ fn stop_local_player(world: &mut World) {
         .expect("active local player");
     if let Some(entity) = world.resource::<PlayerRegistry>().player_entity(player.id) {
         player_inventory::retire_player_inventory(world, entity);
-        // Despawning releases controls, unregisters the Player, and retires the debug Bodies.
+        // Despawning unregisters the Player, releases controls, and removes the avatar and camera.
         world.despawn(entity);
         world.flush();
     }
@@ -403,15 +394,13 @@ fn follow_terrain(
     ));
 }
 
-fn activate_local_execution_body(
+fn activate_local_character(
     mut commands: Commands,
     control: Res<LocalControl>,
     config: Res<ClientConfigStore>,
     action_settings: Res<LocalActionSettings>,
     player: Res<LocalPlayer>,
     registry: Res<PlayerRegistry>,
-    owned: Query<&DebugJoinBodies>,
-    instances: LifeInstances,
     terrain: Res<LocalTerrain>,
     demands: LocalPhysicsDemands,
     roots: Query<&GlobalTransform, With<PcgLocalCoordinate>>,
@@ -427,7 +416,7 @@ fn activate_local_execution_body(
         .get(interest.coordinate.entity())
         .expect("live local terrain transform");
     let position = root.transform_point(spawn_position());
-    let prototype = TestExecutionBodyPrototype::default();
+    let prototype = CreaturePrototype::default();
     let crouch_height = config.settings().character.crouch.height;
     let crouch = match Crouch::new(prototype.aabb, crouch_height) {
         Ok(crouch) if crouch_height > prototype.contact_tolerance => crouch,
@@ -485,13 +474,9 @@ fn activate_local_execution_body(
         }
     };
 
-    let owner = registry
+    let character = registry
         .player_entity(player.id)
         .expect("active local player");
-    let bodies = owned.get(owner).expect("local player's debug bodies");
-    let character = instances
-        .resolve_body(bodies.execution)
-        .expect("local player's live execution body");
     let actions = &action_settings.0;
     let dash = Dash::new(actions.dash_distance, actions.dash_active_ticks)
         .expect("validated local dash settings");
@@ -508,7 +493,7 @@ fn activate_local_execution_body(
             dash,
             GroundActions::new(actions.jump_windup_ticks, actions.land_recovery_ticks),
             ContextActivity::<LocalCharacter>::INACTIVE,
-            prototype.materialize_runtime(position, EnvironmentSample::default()),
+            prototype.materialize(position, EnvironmentSample::default()),
         ))
         .observe(on_dash)
         .observe(on_dash_end);

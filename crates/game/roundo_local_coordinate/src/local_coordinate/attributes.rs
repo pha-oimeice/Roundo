@@ -1,8 +1,7 @@
 //! Native spatial and environment attribute values owned by Local Coordinate.
 //!
 //! These definitions are separate from transform propagation, spatial indexes
-//! and environment storage. No generic value container or new coordinate copy is
-//! introduced. A local-coordinate world is not implicitly a Concept Body.
+//! and environment storage.
 
 use bevy::prelude::{Component, Quat, Transform, Vec3};
 

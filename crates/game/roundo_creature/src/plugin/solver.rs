@@ -1,7 +1,25 @@
 //! World-aligned AABB motion solving and local physical input validation.
 
-use super::*;
-use crate::{Dash, GroundActionPhase, GroundActions, LocalMovementView};
+use super::{GroundContact, GroundJumped, JumpInputLatch};
+use crate::{
+    AabbDimensions, BodyOrientation, ContactTolerance, Dash, EnvironmentSample, GazeAction,
+    GazeControl, GazeOrientation, GroundActionPhase, GroundActions, GroundHorizontalMovement,
+    GroundJump, GroundLocomotion, KinematicVelocity, LocalMovementView, LocomotionState,
+    MovementAction,
+    collision::move_aabb,
+    formula::{snap_distance, surface_direction, surface_is_legal},
+};
+use avian3d::{
+    math::ToRealPrecision as _,
+    prelude::{
+        Collider, MoveAndSlide, RigidBody, Sensor, ShapeCastConfig, SpatialQuery,
+        SpatialQueryFilter,
+    },
+};
+use bevy::prelude::{
+    Commands, DetectChanges, Dir3, Entity, Fixed, Quat, Query, Ref, Res, Time, Transform, Vec3,
+    With,
+};
 
 /// The same derived shape is used by Avian physics, sweeps and support probes.
 /// Runs even for blocked/duplicate motion ticks: gating cannot leave a rotated
@@ -24,10 +42,7 @@ pub(super) fn sync_movement_aabbs(
 
 #[allow(clippy::type_complexity)]
 pub(super) fn solve_creatures(
-    time: Res<Time<bevy::prelude::Fixed>>,
-    authoritative_tick: Option<Res<AuthoritativeFixedTick>>,
-    mut solve_context: ResMut<FactoryMotionSolveContext>,
-    mut commit_proofs: ResMut<FactoryMotionCommitProofs>,
+    time: Res<Time<Fixed>>,
     mover: MoveAndSlide,
     spatial: SpatialQuery,
     sensors: Query<(), bevy::prelude::With<Sensor>>,
@@ -52,22 +67,14 @@ pub(super) fn solve_creatures(
             &ContactTolerance,
             Option<&GroundContact>,
             Option<&JumpInputLatch>,
-            (
-                &Collider,
-                Option<(&ConceptBodyIdentity, &FactoryMotionSolvedTick)>,
-                Option<&JumpInputMode>,
-                Option<&FactoryMotionPolicy>,
-                Option<&FactoryMotionReadiness>,
-                Option<&DiscreteJumpAttempt>,
-            ),
+            &Collider,
         ),
         (With<RigidBody>, With<AabbDimensions>),
     >,
-    mut commands: bevy::prelude::Commands,
+    mut commands: Commands,
 ) {
     let dt = time.delta();
     let dt_seconds = dt.as_secs_f32();
-    let shared_tick = authoritative_tick.as_deref().copied();
     if dt.is_zero() {
         return;
     }
@@ -77,7 +84,7 @@ pub(super) fn solve_creatures(
         mut transform,
         mut body,
         mut gaze,
-        (movement, movement_view, dash, ground_actions),
+        (movement, movement_view, mut dash, mut ground_actions),
         mut gaze_intent,
         environment,
         mut state,
@@ -86,68 +93,12 @@ pub(super) fn solve_creatures(
         tolerance,
         previous_contact,
         jump_latch,
-        (aabb, solved_tick, jump_mode, policy, readiness, discrete_attempt),
+        aabb,
     ) in &mut creatures
     {
-        let solved_marker = solved_tick.and_then(|(identity, marker)| {
-            (identity.handle() == marker.execution).then_some(*marker)
-        });
-        if solved_marker.is_some_and(|marker| shared_tick.is_none_or(|tick| marker.tick == tick)) {
-            continue;
-        }
-        let execution_context = solve_context.0.get(&entity).copied();
-        let discrete = jump_mode == Some(&JumpInputMode::Discrete);
-        let gated = policy == Some(&FactoryMotionPolicy::RequireReadiness);
-        if gated
-            && !execution_context.is_some_and(|context| {
-                shared_tick == Some(context.tick)
-                    && readiness.is_some_and(|gate| gate.permits(context.route, context.tick))
-            })
-        {
-            if discrete {
-                commands.entity(entity).remove::<DiscreteJumpAttempt>();
-                if let Some((action, _)) = &mut gaze_intent {
-                    **action = GazeAction::default();
-                }
-            }
-            continue;
-        }
-        if discrete
-            && (!gated
-                || !execution_context.is_some_and(|context| {
-                    discrete_attempt.is_some_and(|attempt| {
-                        attempt.route == context.route
-                            && attempt.tick == context.tick
-                            && attempt.valid
-                    }) && movement.is_some_and(|input| input.local_axis[1] == 0.0)
-                }))
-        {
-            continue;
-        }
-        if execution_context.is_some_and(|context| {
-            solve_context.0.get(&entity).is_some_and(|current| {
-                current.route == context.route && current.tick == context.tick && current.committed
-            }) || commit_proofs
-                .0
-                .get(&context.route.execution)
-                .is_some_and(|proof| proof.route == context.route && proof.tick == context.tick)
-        }) {
-            continue;
-        }
         if !valid_motion_inputs(velocity.0, transform.translation) {
             continue;
         }
-        let capture_context = execution_context.filter(|_| {
-            dt_seconds.is_finite()
-                && dt_seconds > 0.0
-                && body.0.is_normalized()
-                && gaze.0.is_normalized()
-                && movement.copied().is_some_and(valid_movement_action)
-                && gaze_intent
-                    .as_ref()
-                    .is_some_and(|(action, _)| valid_gaze_action(**action))
-                && environment.copied().is_some_and(valid_environment_sample)
-        });
         let environment = environment.copied().unwrap_or_default();
         if let Some((intent, _)) = &mut gaze_intent {
             let yaw = Quat::from_axis_angle(body.0 * Vec3::Y, intent.yaw_delta);
@@ -159,15 +110,10 @@ pub(super) fn solve_creatures(
 
         let support_force = environment.gravity;
         let support_direction = support_force.normalize_or_zero();
-        let local_control = execution_context.is_none() && policy.is_none();
-        let mut dash = dash.filter(|_| local_control);
-        let mut ground_actions = ground_actions.filter(|_| local_control);
         let was_grounded = *state == LocomotionState::Grounded;
-        // A pending timed jump and a discrete jump must both check live support.
-        let probe_support = discrete
-            || ground_actions
-                .as_deref()
-                .is_some_and(GroundActions::needs_support_probe)
+        let probe_support = ground_actions
+            .as_deref()
+            .is_some_and(GroundActions::needs_support_probe)
             || dash.as_deref().is_some_and(Dash::needs_support_probe);
         let fallback = previous_contact
             .filter(|_| !probe_support)
@@ -185,20 +131,12 @@ pub(super) fn solve_creatures(
         });
         let grounded_support = support.filter(|normal| surface_is_legal(support_force, *normal));
         let input = movement.copied().unwrap_or_default();
-        let jump_requested = if discrete {
-            discrete_attempt.is_some_and(|attempt| attempt.requested)
-        } else {
-            input.local_axis[1] > 0.1
-        };
-        if !discrete && !jump_requested && jump_latch.is_some() {
+        let jump_requested = input.local_axis[1] > 0.1;
+        if !jump_requested && jump_latch.is_some() {
             commands.entity(entity).remove::<JumpInputLatch>();
         }
 
-        let movement_rotation = if local_control {
-            movement_view.and_then(|view| view.0).unwrap_or(gaze.0)
-        } else {
-            gaze.0
-        };
+        let movement_rotation = movement_view.and_then(|view| view.0).unwrap_or(gaze.0);
         // Environmental up defines the locomotion frame only. The movement
         // AABB always retains the world's axes, including under sideways gravity.
         let body_up = -support_direction;
@@ -250,13 +188,13 @@ pub(super) fn solve_creatures(
                     dt_seconds,
                 );
                 let takeoff = timed_jump.unwrap_or_else(|| {
-                    jump_requested && (discrete || jump_latch.is_none()) && jump_ability.is_some()
+                    jump_requested && jump_latch.is_none() && jump_ability.is_some()
                 });
                 if takeoff {
                     let tangent = velocity.0 - normal * velocity.0.dot(normal);
                     velocity.0 = tangent + normal * settings.jump_speed;
                     jumped = true;
-                    if timed_jump.is_none() && !discrete {
+                    if timed_jump.is_none() {
                         commands.entity(entity).insert(JumpInputLatch);
                     }
                 }
@@ -326,52 +264,6 @@ pub(super) fn solve_creatures(
         if let Some(orientation) = locomotion_body {
             body.0 = orientation;
         }
-        if let Some(context) = execution_context
-            && let Some(current) = solve_context.0.get_mut(&entity)
-            && current.route == context.route
-            && current.tick == context.tick
-        {
-            current.committed = true;
-        }
-        let completed_marker = execution_context
-            .map(|context| FactoryMotionSolvedTick {
-                execution: context.route.execution,
-                tick: context.tick,
-            })
-            .or_else(|| {
-                solved_marker
-                    .zip(shared_tick)
-                    .map(|(marker, tick)| FactoryMotionSolvedTick {
-                        execution: marker.execution,
-                        tick,
-                    })
-            });
-        if let Some(marker) = completed_marker {
-            commands.entity(entity).insert(marker);
-        }
-        if let Some(context) = capture_context
-            && let Ok(experience) = crate::CreatureMotionExperienceState::new(
-                context.tick,
-                transform.translation.to_array(),
-                body.0.to_array(),
-                gaze.0.to_array(),
-                velocity.0.to_array(),
-                *state,
-            )
-        {
-            commit_proofs.0.insert(
-                context.route.execution,
-                FactoryMotionCommitProof {
-                    route: context.route,
-                    tick: context.tick,
-                    experience,
-                    environment,
-                    fixed_dt_seconds: dt_seconds,
-                    published: false,
-                    recorded: false,
-                },
-            );
-        }
         if jumped {
             commands.trigger(GroundJumped { entity });
         }
@@ -380,24 +272,6 @@ pub(super) fn solve_creatures(
 
 fn valid_motion_inputs(velocity: Vec3, position: Vec3) -> bool {
     velocity.is_finite() && position.is_finite()
-}
-
-fn valid_movement_action(action: MovementAction) -> bool {
-    let axis = Vec3::from_array(action.local_axis);
-    axis.is_finite() && axis.length_squared() <= 1.0 + f32::EPSILON
-}
-
-fn valid_gaze_action(action: GazeAction) -> bool {
-    action.yaw_delta.is_finite() && action.pitch_delta.is_finite()
-}
-
-fn valid_environment_sample(environment: EnvironmentSample) -> bool {
-    environment.gravity.is_finite()
-        && environment.static_friction.is_finite()
-        && environment.kinetic_friction.is_finite()
-        && environment.static_friction >= 0.0
-        && environment.kinetic_friction >= 0.0
-        && environment.kinetic_friction <= environment.static_friction
 }
 
 fn apply_ground_control(

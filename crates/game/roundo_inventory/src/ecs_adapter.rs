@@ -8,84 +8,30 @@ use bevy::{
     prelude::*,
 };
 use roundo_contracts::PlayerId;
-use roundo_life::{
-    ConceptBodyFactory, ConceptBodyHandle, FactoryInvalidation, LifeInstances, LifeRuntimePlugin,
-    with_life_administration,
-};
 use roundo_player::{Player, PlayerRegistry};
 
 type Result<T> = std::result::Result<T, InventoryError>;
 
-/// Installs inventory capability after [`LifeRuntimePlugin`] in the same App.
-///
-/// Creates the one World-lifetime Public Concept Body and its inventory before
-/// ordinary inventory use. No item entities, gameplay entry points, typed data or
-/// ticks are created. The catalogue need not be closed and is not changed.
-/// Missing Life, duplicate installation, or store identity exhaustion rejects
-/// before creating Public. Exact dead-owner cleanup spills only direct items to
-/// Public; notifications are not credentials and live owners remain protected.
+/// Installs the inventory store with one World-lifetime Public inventory.
+/// Player discard spills direct items to Public; live Players keep their custody.
 #[derive(Default)]
 pub struct InventoryPlugin;
 
-fn check_installation(app: &App) {
-    assert!(
-        app.is_plugin_added::<LifeRuntimePlugin>(),
-        "InventoryPlugin requires LifeRuntimePlugin to be installed first"
-    );
-    assert!(
-        !app.world().contains_resource::<InventoryStore>(),
-        "InventoryPlugin refuses to replace an existing inventory store"
-    );
-}
-
 impl Plugin for InventoryPlugin {
     fn build(&self, app: &mut App) {
-        check_installation(app);
-        let store = InventoryStore::try_new(app.world().id());
-        install_inventory(app, store);
+        assert!(
+            !app.world().contains_resource::<InventoryStore>(),
+            "InventoryPlugin refuses to replace an existing inventory store"
+        );
+        let mut store = InventoryStore::try_new(app.world().id())
+            .expect("InventoryPlugin identity allocation failed; no inventory published");
+        store
+            .install_public()
+            .expect("Public inventory allocation failed");
+        app.insert_resource(store)
+            .init_resource::<PlayerRegistry>()
+            .add_observer(clear_discarded_player);
     }
-}
-
-// Publish only after store identity and Public initialization succeed; not a recovery API.
-fn install_inventory(app: &mut App, store: Result<InventoryStore>) {
-    check_installation(app);
-    let mut store =
-        store.expect("InventoryPlugin identity allocation failed; no inventory published");
-    store
-        .check_world(app.world().id())
-        .expect("InventoryPlugin store belongs to another World");
-    let public = with_life_administration(app.world_mut(), |world, admin| {
-        ConceptBodyFactory::create_world_root(world, admin)
-    })
-    .expect("Public Concept Body allocation failed");
-    store
-        .install_public(public)
-        .expect("Public inventory allocation failed");
-    app.insert_resource(store)
-        .init_resource::<PlayerRegistry>()
-        .add_observer(clear_invalidated_body)
-        .add_observer(clear_discarded_player);
-}
-
-fn clear_invalidated_body(
-    event: On<FactoryInvalidation>,
-    world: WorldId,
-    life: LifeInstances,
-    store: Option<ResMut<InventoryStore>>,
-) {
-    let Some(mut store) = store else { return };
-    if store.check_world(world).is_err() {
-        return;
-    }
-    let FactoryInvalidation::ConceptBody(body) = *event else {
-        return;
-    };
-    // Events can be copied/constructed and have no World/epoch provenance.
-    // Current exact liveness, not event origin, protects live owners.
-    if life.resolve_body(body).is_ok() {
-        return;
-    }
-    store.clear_owner(Custodian::Body(body));
 }
 
 fn clear_discarded_player(
@@ -107,7 +53,7 @@ fn clear_discarded_player(
         if let Some(mut store) = world.get_resource_mut::<InventoryStore>()
             && store.check_world(world_id).is_ok()
         {
-            store.clear_owner(Custodian::Player { id, entity });
+            store.clear_player(id, entity);
         }
     });
 }
@@ -120,7 +66,7 @@ fn clear_discarded_player(
 /// Handles/owners are valid only in this World and store epoch while the exact owner
 /// remains live. Removal invalidates a handle; store rebuild invalidates all old
 /// handles/owners; owner invalidation rejects normal access immediately, even if
-/// cleanup is delayed. No membership in a Life or typed data permission is required.
+/// cleanup is delayed.
 ///
 /// IDs are caller-supplied identities unique among live items, not issued here.
 /// A reused number alone cannot distinguish instances; callers must separately
@@ -132,7 +78,6 @@ fn clear_discarded_player(
 #[derive(SystemParam)]
 pub struct Inventories<'w, 's> {
     world: Local<'s, WorldId>,
-    life: LifeInstances<'w, 's>,
     registry: Res<'w, PlayerRegistry>,
     players: Query<'w, 's, &'static Player, Allow<Disabled>>,
     store: ResMut<'w, InventoryStore>,
@@ -141,7 +86,7 @@ pub struct Inventories<'w, 's> {
 impl Inventories<'_, '_> {
     fn live(&self, custodian: Custodian) -> Result<()> {
         let live = match custodian {
-            Custodian::Body(body) => self.life.resolve_body(body).is_ok(),
+            Custodian::Public => return self.store.public().map(|_| ()),
             Custodian::Player { id, entity } => {
                 self.registry.player_entity(id) == Some(entity)
                     && self
@@ -181,7 +126,7 @@ impl Inventories<'_, '_> {
         Ok(handle)
     }
 
-    /// Public is a real, World-lifetime Concept Body, not an ownerless sentinel.
+    /// Public is owned by this store for its entire lifetime.
     /// The opaque owner may be queried, but cannot create extra Public inventories.
     pub fn public_owner(&self) -> Result<InventoryOwner> {
         self.store.owner(self.public_inventory()?)
@@ -208,16 +153,7 @@ impl Inventories<'_, '_> {
         Ok(handles)
     }
 
-    /// Selects an exact live Body in this trusted current World.
-    /// World mismatch is `WrongDomain`, failed resolution `OwnerNotLive`.
-    /// A bare Body has no World field: binding does not authenticate its origin
-    /// or confer Player authorization. The owned context is tied to this store epoch.
-    pub fn bind_owner(&self, body: ConceptBodyHandle) -> Result<InventoryOwner> {
-        self.store.check_world(*self.world)?;
-        self.bind(Custodian::Body(body))
-    }
-
-    /// Selects a live Player directly, not a Body or Controller controlled by them.
+    /// Selects a live Player directly, not a Controller controlled by them.
     /// The returned selection is local to the store; it grants no authorization.
     pub fn bind_player(&self, id: PlayerId) -> Result<InventoryOwner> {
         self.store.check_world(*self.world)?;
@@ -321,7 +257,7 @@ impl Inventories<'_, '_> {
     }
 
     /// Current direct member count, O(1), after World, identity and liveness checks.
-    /// Not the Capacity or Occupancy attribute and not a capacity restriction.
+    /// The count is not a capacity restriction.
     pub fn item_count(&self, handle: InventoryHandle) -> Result<usize> {
         self.store.check_world(*self.world)?;
         self.check_inventory(handle)?;
@@ -352,8 +288,7 @@ impl Inventories<'_, '_> {
 
     /// O(1) read-only structural registration count after checking World.
     /// Does not inspect/clean owners: delayed invalid registrations still count.
-    /// This is not evidence that all inventories are live. Normal Factory cleanup
-    /// has already reduced the count when removal returns.
+    /// This is not evidence that all player inventories are live.
     pub fn len(&self) -> Result<usize> {
         self.store.check_world(*self.world)?;
         Ok(self.store.len())

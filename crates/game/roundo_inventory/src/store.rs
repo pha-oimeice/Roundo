@@ -5,8 +5,11 @@ use crate::{
     InventoryError, InventoryHandle, InventoryOwner, ItemId,
     id::{Custodian, InventoryDomain},
 };
-use bevy::{ecs::world::WorldId, prelude::Resource};
-use roundo_life::ConceptBodyHandle;
+use bevy::{
+    ecs::world::WorldId,
+    prelude::{Entity, Resource},
+};
+use roundo_contracts::PlayerId;
 use std::collections::{HashMap, HashSet};
 
 type Result<T> = std::result::Result<T, InventoryError>;
@@ -53,13 +56,13 @@ impl InventoryStore {
         self.domain
     }
 
-    pub(crate) fn install_public(&mut self, body: ConceptBodyHandle) -> Result<()> {
+    pub(crate) fn install_public(&mut self) -> Result<()> {
         if self.public.is_some() {
             return Err(InventoryError::PublicProtected);
         }
         self.public = Some(self.create(InventoryOwner {
             domain: self.domain,
-            custodian: Custodian::Body(body),
+            custodian: Custodian::Public,
         })?);
         Ok(())
     }
@@ -101,9 +104,7 @@ impl InventoryStore {
 
     pub(crate) fn create(&mut self, owner: InventoryOwner) -> Result<InventoryHandle> {
         self.check_owner(owner)?;
-        if let Some(public) = self.public
-            && self.entry(public)?.custodian == owner.custodian
-        {
+        if self.public.is_some() && owner.custodian == Custodian::Public {
             return Err(InventoryError::PublicProtected);
         }
         let index = if let Some(&index) = self.free.last() {
@@ -138,7 +139,7 @@ impl InventoryStore {
         if self.public == Some(handle) {
             return Err(InventoryError::PublicProtected);
         }
-        self.remove_validated(handle);
+        self.remove_validated(handle, self.public()?);
         let bucket = self
             .owners
             .get_mut(&custodian)
@@ -151,24 +152,19 @@ impl InventoryStore {
     }
 
     // Caller validated the identity (or took its exact owner bucket). Does not
-    // touch the owner index, allowing clear_owner to take that bucket once.
-    fn remove_validated(&mut self, handle: InventoryHandle) {
+    // touch the owner index, allowing clear_player to take that bucket once.
+    fn remove_validated(&mut self, handle: InventoryHandle, public: InventoryHandle) {
         let slot = &mut self.slots[handle.slot() as usize];
         debug_assert_eq!(slot.generation, handle.generation());
         let entry = slot.entry.take().expect("validated inventory is occupied");
         for item in entry.items {
-            if let Some(public) = self.public {
-                self.slots[public.slot() as usize]
-                    .entry
-                    .as_mut()
-                    .expect("Public outlives ordinary inventories")
-                    .items
-                    .insert(item);
-                self.holders.insert(item, public);
-            } else {
-                // Uninstalled standalone cores exist only at the private test seam.
-                self.holders.remove(&item);
-            }
+            self.slots[public.slot() as usize]
+                .entry
+                .as_mut()
+                .expect("Public outlives ordinary inventories")
+                .items
+                .insert(item);
+            self.holders.insert(item, public);
         }
         let slot = &mut self.slots[handle.slot() as usize];
         if let Some(next) = slot.generation.checked_add(1) {
@@ -199,17 +195,7 @@ impl InventoryStore {
         if self.holders.get(&item) != Some(&handle) {
             return Err(InventoryError::ItemNotHeld);
         }
-        if let Some(public) = self.public {
-            return self.transfer(handle, public, item);
-        }
-        self.slots[handle.slot() as usize]
-            .entry
-            .as_mut()
-            .unwrap()
-            .items
-            .remove(&item);
-        self.holders.remove(&item);
-        Ok(())
+        self.transfer(handle, self.public()?, item)
     }
 
     /// Removes terminal custody only; the caller coordinates item destruction.
@@ -300,21 +286,14 @@ impl InventoryStore {
     }
 
     /// Retires only this exact owner's inventories, spilling direct items into Public.
-    pub(crate) fn clear_owner(&mut self, custodian: Custodian) -> usize {
-        if self
-            .public
-            .is_some_and(|handle| self.entry(handle).is_ok_and(|e| e.custodian == custodian))
-        {
-            return 0;
-        }
-        let Some(handles) = self.owners.remove(&custodian) else {
-            return 0;
+    pub(crate) fn clear_player(&mut self, id: PlayerId, entity: Entity) {
+        let public = self.public().expect("installed inventory store has Public");
+        let Some(handles) = self.owners.remove(&Custodian::Player { id, entity }) else {
+            return;
         };
-        let count = handles.len();
         for handle in handles {
-            self.remove_validated(handle);
+            self.remove_validated(handle, public);
         }
-        count
     }
 
     pub(crate) fn len(&self) -> usize {

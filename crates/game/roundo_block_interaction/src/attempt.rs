@@ -51,8 +51,7 @@ impl FromWorld for InteractionSpaces {
     }
 }
 
-/// Installs local correlation identities only: no Life data, application,
-/// controller, behavior or voxel-edit system is registered.
+/// Installs local correlation identities only; no behavior or voxel-edit system is registered.
 pub struct InteractionIdsPlugin;
 impl Plugin for InteractionIdsPlugin {
     fn build(&self, app: &mut App) {

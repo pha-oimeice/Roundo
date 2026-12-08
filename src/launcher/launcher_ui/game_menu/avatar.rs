@@ -5,7 +5,7 @@ use bevy::{
 };
 use roundo_infrastructure::user_config::ClientCharacterSettingsConfig;
 
-use super::{GameMenu, body_panel_scene};
+use super::{GameMenu, page_panel_scene};
 use crate::launcher::{
     config_store::ClientConfigStore,
     launcher_ui::{category, highlight::Highlight, launcher_label_with_font, show_node},
@@ -46,7 +46,7 @@ pub(super) fn page_scene(
         .keys()
         .map(|id| animation_entry_scene(font.clone(), id.clone()))
         .collect::<Vec<_>>();
-    let panel = body_panel_scene(
+    let panel = page_panel_scene(
         font.clone(),
         player_name,
         bsn_list! {

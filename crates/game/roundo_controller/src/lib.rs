@@ -8,19 +8,12 @@ mod access;
 pub mod authority_gate;
 mod lifecycle;
 pub use access::ControllableIntentBodies;
-pub use lifecycle::{
-    ControllerCommitScope, ControllerLifecycleCompletion, ControllerLifecycleError,
-    ControllerLifecycleManagement, ControllerLifecycleRequestId, commit_scoped_controller_request,
-};
 
 use bevy::prelude::{
     App, Component, Discard, Entity, On, Plugin, Query, Remove, Res, ResMut, Resource, World,
 };
 use roundo_contracts::{ControllerAccessLevel, ControllerId, PlayerId};
 use roundo_creature::IntentBodyId;
-use roundo_life::{
-    ConceptBodyFactory, ConceptBodyHandle, ConceptBodyIdentity, FactoryInvalidation,
-};
 use roundo_player::{Player, PlayerRegistry};
 use std::collections::{HashMap, HashSet};
 
@@ -53,10 +46,7 @@ pub fn register_ai(world: &mut World) -> Result<AiControllerId, AiRegistrationEr
 }
 
 /// Ends an AI producer's lifetime and releases all of its current controls.
-pub fn remove_ai(
-    world: &mut World,
-    ai: AiControllerId,
-) -> Result<usize, ControllerControlError> {
+pub fn remove_ai(world: &mut World, ai: AiControllerId) -> Result<usize, ControllerControlError> {
     let entities = {
         let mut registry = world
             .get_resource_mut::<ControllerRegistry>()
@@ -166,26 +156,9 @@ impl ControllerInput {
 #[derive(Component, Debug, Eq, PartialEq)]
 pub struct Controller {
     id: ControllerId,
-    target: ControllerTarget,
+    target: Entity,
     domain: IntentDomain,
     current_owner: Option<ControllerOwner>,
-}
-
-/// Factory Controllers retain only their generational handle. Entity targets are
-/// an explicit compatibility path, not a Factory provenance guarantee.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ControllerTarget {
-    Factory(ConceptBodyHandle),
-    Compatibility(Entity),
-}
-
-impl ControllerTarget {
-    fn resolve(self, factory: impl FnOnce(ConceptBodyHandle) -> Option<Entity>) -> Option<Entity> {
-        match self {
-            Self::Factory(handle) => factory(handle),
-            Self::Compatibility(entity) => Some(entity),
-        }
-    }
 }
 
 impl Controller {
@@ -193,17 +166,8 @@ impl Controller {
         self.id
     }
 
-    /// Stable Concept Body target for a factory-composed Controller.
-    pub const fn intent_body_handle(&self) -> Option<ConceptBodyHandle> {
-        match self.target {
-            ControllerTarget::Factory(handle) => Some(handle),
-            ControllerTarget::Compatibility(_) => None,
-        }
-    }
-
     fn resolve_intent_body(&self, world: &World) -> Option<Entity> {
-        self.target
-            .resolve(|handle| ConceptBodyFactory::resolve_entity(world, handle).ok())
+        world.get::<IntentBodyId>(self.target).map(|_| self.target)
     }
 
     pub const fn domain(&self) -> IntentDomain {
@@ -280,10 +244,8 @@ impl Plugin for ControllerLifecyclePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ControllerRegistry>()
             .init_resource::<PlayerRegistry>()
-            .init_resource::<lifecycle::ControllerLifecycleRequests>()
             .add_observer(reclaim_removed_player)
             .add_observer(reclaim_removed_intent_body)
-            .add_observer(reclaim_invalidated_factory_body)
             .add_observer(reconcile_removed_controller);
     }
 }
@@ -311,45 +273,13 @@ fn reclaim_removed_player(
 
 fn reclaim_removed_intent_body(
     removal: On<Remove<IntentBodyId>>,
-    identities: Query<&ConceptBodyIdentity>,
     controllers: Query<(Entity, &Controller)>,
     mut retirement: lifecycle::ControllerRetirement,
 ) {
-    let factory_handle = identities
-        .get(removal.entity)
-        .ok()
-        .map(ConceptBodyIdentity::handle);
-    let reclaimed = controllers
-        .iter()
-        .filter_map(|(entity, controller)| {
-            let matches = match controller.target {
-                ControllerTarget::Compatibility(intent) => intent == removal.entity,
-                ControllerTarget::Factory(handle) => factory_handle == Some(handle),
-            };
-            matches.then_some((controller.id, entity))
-        })
-        .collect::<Vec<_>>();
-    for (controller_id, entity) in reclaimed {
-        retirement.retire_selected(controller_id, entity);
-    }
-}
-
-/// Factory loss revokes the exact Handle even if a caller already removed its
-/// Intent role component. Registry and Access invalidation are immediate;
-/// targeted despawn is flushed by the Factory commit before it returns.
-fn reclaim_invalidated_factory_body(
-    invalidation: On<FactoryInvalidation>,
-    controllers: Query<(Entity, &Controller)>,
-    mut retirement: lifecycle::ControllerRetirement,
-) {
-    let FactoryInvalidation::ConceptBody(body) = *invalidation else {
-        return;
-    };
     for (entity, controller) in &controllers {
-        if controller.intent_body_handle() != Some(body) {
-            continue;
+        if controller.target == removal.entity {
+            retirement.retire_selected(controller.id, entity);
         }
-        retirement.retire_selected(controller.id(), entity);
     }
 }
 
@@ -372,51 +302,12 @@ pub enum RegisterControllerError {
 ///
 /// The target must carry `IntentBodyId`. The target is never modified: this
 /// external relation preserves the Intent Body's lack of Controller knowledge.
-/// Explicit compatibility constructor for legacy Entity-only callers.
 pub fn register_controller(
     world: &mut World,
     intent_body: Entity,
     domain: IntentDomain,
 ) -> Result<ControllerId, RegisterControllerError> {
-    lifecycle::register_target(world, ControllerTarget::Compatibility(intent_body), domain)
-}
-
-/// Registers a factory-composed Controller whose persistent routing truth is
-/// exclusively the generational Concept Body handle.
-pub fn register_factory_controller(
-    world: &mut World,
-    intent_body: ConceptBodyHandle,
-    domain: IntentDomain,
-) -> Result<ControllerId, RegisterControllerError> {
-    lifecycle::register_target(world, ControllerTarget::Factory(intent_body), domain)
-}
-
-/// Removes a Controller through its owning registry lifecycle.
-///
-/// Removes all factory Controllers bound to this exact handle. Composition calls
-/// this after factory invalidation, so a stale generation can never route to a
-/// replacement Body.
-pub fn remove_factory_controllers_for_body(world: &mut World, body: ConceptBodyHandle) {
-    let ids = world
-        .get_resource::<ControllerRegistry>()
-        .map(|registry| {
-            registry
-                .entities_by_id
-                .values()
-                .copied()
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entity| {
-            world.get::<Controller>(entity).and_then(|controller| {
-                (controller.intent_body_handle() == Some(body)).then_some(controller.id)
-            })
-        })
-        .collect::<Vec<_>>();
-    for id in ids {
-        let _ = remove_controller(world, id);
-    }
+    lifecycle::register_target(world, intent_body, domain)
 }
 
 /// Synchronous bridge to the native owning lifecycle rules. Registry and all
@@ -454,14 +345,6 @@ pub fn controller_state(
 pub fn controller_intent_body(world: &World, controller_id: ControllerId) -> Option<Entity> {
     let entity = controller_entity(world, controller_id).ok()?;
     world.get::<Controller>(entity)?.resolve_intent_body(world)
-}
-
-pub fn controller_intent_body_handle(
-    world: &World,
-    controller_id: ControllerId,
-) -> Option<ConceptBodyHandle> {
-    let entity = controller_entity(world, controller_id).ok()?;
-    world.get::<Controller>(entity)?.intent_body_handle()
 }
 
 /// Failure to acquire, release, or submit through a Controller.

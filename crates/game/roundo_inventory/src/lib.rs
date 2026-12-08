@@ -1,10 +1,8 @@
 //! Pure-ID custody for trusted local ECS systems, not Player authorization.
 //!
-//! Install [`InventoryPlugin`] after `roundo_life::LifeRuntimePlugin`. It creates
-//! one real World-lifetime Public Concept Body and its unique inventory, without
-//! closing the Life catalogue, advancing clocks or spawning item/gameplay entities.
-//! Public cannot be removed by normal Factory or inventory operations and exists
-//! until the World is dropped. Ordinary Bodies and Players receive no automatic inventory.
+//! [`InventoryPlugin`] creates one World-lifetime Public inventory, owned by the
+//! store rather than an entity. Public cannot be removed through inventory operations.
+//! Players receive no automatic inventory.
 //!
 //! [`ItemId::from_u128`] imports an existing identity; copying it does not issue
 //! an item. Callers ensure uniqueness among live items and do not simultaneously
@@ -13,8 +11,8 @@
 //!
 //! [`InventoryHandle`] and [`InventoryOwner`] are opaque copied identities, not
 //! authorization. Access validates current World + store epoch, exact inventory
-//! generation and a live owner. Binding a bare Body or Player ID selects this
-//! World's instance, not its source provenance. Public uses the same checks.
+//! generation and a live owner. Binding a Player ID selects this World's
+//! instance, not its source provenance.
 //!
 //! [`Inventories`] declares exclusive store access even for queries. Transfer
 //! checks World, source structure, target structure, source live, target live,
@@ -34,7 +32,7 @@
 //! Queries return owned unordered snapshots, not live views/disclosure rights.
 //! `len` includes Public and any not-yet-cleaned dead-owner inventories. `holder`
 //! distinguishes never-held `None` from delayed dead-owner `OwnerNotLive`; normal
-//! Factory completion or Player discard cleanup spills the owner's items to Public.
+//! Player discard cleanup spills the owner's items to Public.
 //! Cleanup is targeted by exact owner, World-checked and idempotent; copied
 //! notifications cannot remove a currently live owner's inventories. Trusted raw
 //! World/resource bypass is not sandboxed or repaired by a global scan.
@@ -43,11 +41,9 @@
 //! `PublicUnavailable` identifies a host-bypassed/uninstalled private core. Other
 //! error meanings and identity checks are defined on [`InventoryError`].
 
-pub mod attributes;
+mod ecs_adapter;
 mod id;
-mod life_adapter;
 mod store;
 
-pub use attributes::{Capacity, Occupancy};
+pub use ecs_adapter::{Inventories, InventoryPlugin};
 pub use id::{InventoryError, InventoryHandle, InventoryOwner, ItemId};
-pub use life_adapter::{Inventories, InventoryPlugin};

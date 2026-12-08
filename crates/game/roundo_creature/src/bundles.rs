@@ -1,8 +1,7 @@
-//! Concrete Body assembly; a Bundle is a recipe, not an attribute type.
+//! ECS bundles for creature motion and physical representation.
 
 use crate::{
-    CreatureMotionError, EnvironmentSample, ExecutionBodyId, GazeAction, IntentBodyId,
-    MovementAction, RecordBodyId,
+    CreatureMotionError, EnvironmentSample, GazeAction, MovementAction,
     attributes::{
         AabbDimensions, BodyOrientation, Collider, ContactTolerance, GazeControl, GazeOrientation,
         GroundHorizontalMovement, GroundJump, GroundLocomotion, KinematicMass, KinematicVelocity,
@@ -11,34 +10,8 @@ use crate::{
 };
 use bevy::prelude::{Bundle, Quat};
 
-/// Intent Body source-role tag. The runtime Life identity and routing truth are
-/// the independent generational Handles owned by `roundo_life`.
 #[derive(Bundle)]
-pub struct IntentBodyBundle {
-    pub id: IntentBodyId,
-}
-
-impl IntentBodyBundle {
-    pub fn materialize(id: IntentBodyId) -> Self {
-        Self { id }
-    }
-}
-
-#[derive(Bundle)]
-pub struct RecordBodyBundle {
-    pub id: RecordBodyId,
-}
-
-impl RecordBodyBundle {
-    pub fn materialize(id: RecordBodyId) -> Self {
-        Self { id }
-    }
-}
-
-/// One existing motion recipe's native attribute selection. It is not a
-/// requirement imposed on all Concept Bodies by the attribute model.
-#[derive(Bundle)]
-pub struct ExecutionMotionBundle {
+pub struct CreatureMotionBundle {
     pub locomotion: LocomotionState,
     pub mass: KinematicMass,
     pub velocity: KinematicVelocity,
@@ -51,7 +24,7 @@ pub struct ExecutionMotionBundle {
     pub ground_jump: GroundJump,
     pub gaze_control: GazeControl,
 }
-impl ExecutionMotionBundle {
+impl CreatureMotionBundle {
     pub fn new(
         mass: f32,
         aabb: AabbDimensions,
@@ -76,24 +49,16 @@ impl ExecutionMotionBundle {
     }
 }
 
-/// Runtime data of an Execution Body, also reusable by a non-authoritative
-/// prediction projection that is deliberately not a Life instance.
 /// `transform.translation` is the logical bottom-center position, not the physical
 /// AABB center. Rotation is identity and scale is one; BodyOrientation remains a
 /// separate locomotion frame and never rotates the movement collision geometry.
 #[derive(Bundle)]
-pub struct ExecutionRuntimeBundle {
-    pub motion: ExecutionMotionBundle,
+pub struct CreatureRuntimeBundle {
+    pub motion: CreatureMotionBundle,
     pub transform: Transform,
     pub movement: MovementAction,
     pub gaze: GazeAction,
     pub environment: EnvironmentSample,
     pub rigid_body: RigidBody,
     pub collider: Collider,
-}
-
-#[derive(Bundle)]
-pub struct ExecutionBodyBundle {
-    pub id: ExecutionBodyId,
-    pub runtime: ExecutionRuntimeBundle,
 }

@@ -6,5 +6,4 @@ edition.workspace = true
 [dependencies]
 bevy.workspace = true
 roundo_contracts.workspace = true
-roundo_life.workspace = true
 roundo_player.workspace = true

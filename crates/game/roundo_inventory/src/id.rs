@@ -1,6 +1,5 @@
 use bevy::ecs::{entity::Entity, world::WorldId};
 use roundo_contracts::PlayerId;
-use roundo_life::ConceptBodyHandle;
 use std::{
     fmt,
     sync::atomic::{AtomicU64, Ordering},
@@ -88,7 +87,7 @@ impl InventoryHandle {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Custodian {
-    Body(ConceptBodyHandle),
+    Public,
     Player { id: PlayerId, entity: Entity },
 }
 

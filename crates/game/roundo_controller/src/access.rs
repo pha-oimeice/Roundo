@@ -4,7 +4,6 @@ use bevy::{
 };
 use roundo_contracts::{ControllerAccessLevel, PlayerId};
 use roundo_creature::IntentBodyId;
-use roundo_life::LifeInstances;
 use roundo_player::{Player, PlayerRegistry};
 use std::collections::HashSet;
 
@@ -18,7 +17,6 @@ pub struct ControllableIntentBodies<'w, 's> {
     players: Query<'w, 's, &'static Player>,
     controllers: Query<'w, 's, &'static Controller>,
     intents: Query<'w, 's, (), With<IntentBodyId>>,
-    instances: LifeInstances<'w, 's>,
 }
 
 impl ControllableIntentBodies<'_, '_> {
@@ -45,10 +43,9 @@ impl ControllableIntentBodies<'_, '_> {
                     if controller.id != id {
                         return None;
                     }
-                    controller
-                        .target
-                        .resolve(|handle| self.instances.resolve_body(handle).ok())
-                        .filter(|&target| self.intents.contains(target))
+                    self.intents
+                        .contains(controller.target)
+                        .then_some(controller.target)
                 })
             })
             .filter(move |&target| seen.insert(target))

@@ -1,10 +1,13 @@
-//! Execution-local work projected from typed Commands, not Body attributes.
+//! ECS components for creature input.
 
 use crate::CreatureMotionError;
 use bevy::prelude::{Component, Quat, Vec3};
 
-/// Execution-local action projected from a typed Command. It contains no
-/// Controller identity, sequencing state, or mutable access to an Intent Body.
+/// Marks an eligible Controller target. Controllers route by ECS entity, not this value.
+#[derive(Component, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct IntentBodyId(pub u64);
+
+/// Movement input consumed by the creature solver.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Default)]
 pub struct MovementAction {
     pub local_axis: [f32; 3],
@@ -15,8 +18,7 @@ impl MovementAction {
         Ok(Self { local_axis })
     }
 }
-/// Local camera frame for movement input, independent of the character's gaze.
-/// Factory-routed motion uses its admitted gaze instead.
+/// Optional camera frame for movement input, independent of the character's gaze.
 #[derive(Component, Default)]
 pub struct LocalMovementView(pub Option<Quat>);
 
