@@ -6,6 +6,7 @@ mod bundles;
 mod collision;
 mod crouch;
 mod dash;
+mod discrete_action;
 mod environment;
 mod formula;
 mod ground_action;
@@ -28,8 +29,9 @@ pub use attributes::{
 pub use bundles::{CreatureMotionBundle, CreatureRuntimeBundle};
 pub use crouch::{Crouch, CrouchTopShifted};
 pub use dash::{Dash, DashEnded, DashStarted};
+pub use discrete_action::{ActionPhase, CommittedActions, GroundActionFrame};
 pub use environment::EnvironmentSample;
-pub use ground_action::{GroundActionPhase, GroundActions, JumpInput};
+pub use ground_action::{GroundActions, JumpInput};
 pub use plugin::{CreatureMotionPlugin, CreatureMotionSet, GroundJumped, commit_creature_motion};
 pub use prototypes::CreaturePrototype;
 pub use viewpoint::CreatureViewpoint;

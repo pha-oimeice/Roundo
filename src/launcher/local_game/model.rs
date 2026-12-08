@@ -14,6 +14,7 @@ use crate::launcher::config_store::ClientConfigStore;
 
 use super::{
     LocalControl, LocalSpawnError,
+    action_debug::ActionFrameTint,
     animation::{CharacterAnimationGraph, bind_character_animation},
 };
 
@@ -137,9 +138,11 @@ impl AvatarModelSelection {
         }) {
             commands.entity(old.entity).despawn();
         }
-        commands
-            .entity(entity)
-            .insert((LocalCharacterModel, SkeletonDebug::default()));
+        commands.entity(entity).insert((
+            LocalCharacterModel,
+            SkeletonDebug::default(),
+            ActionFrameTint::default(),
+        ));
     }
 }
 

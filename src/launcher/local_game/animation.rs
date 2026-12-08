@@ -7,7 +7,7 @@ use bevy::{
 };
 use roundo_creature::{
     AabbDimensions, BodyOrientation, Crouch, DashEnded, DashStarted, GazeOrientation,
-    GroundActionPhase, GroundActions, KinematicVelocity, LocomotionState,
+    GroundActionFrame, GroundActions, KinematicVelocity, LocomotionState,
 };
 use roundo_infrastructure::user_config::{
     ClientCharacterAnimationConfig, ClientCharacterSettingsConfig, ClientHeadLookConfig,
@@ -49,7 +49,7 @@ impl Default for MotionPose {
 impl MotionPose {
     fn sample(
         locomotion: LocomotionState,
-        phase: GroundActionPhase,
+        scheduled: Option<GroundActionFrame>,
         moving: bool,
         crouched: bool,
     ) -> Self {
@@ -62,17 +62,19 @@ impl MotionPose {
             };
             return Self::Sustained(pose);
         }
-        match (locomotion, phase) {
+        match (locomotion, scheduled) {
             (LocomotionState::Floating | LocomotionState::Hovering, _) => {
                 Self::Sustained(SustainedPose::Airborne)
             }
-            (LocomotionState::Grounded, GroundActionPhase::JumpWindup(_)) => Self::JumpWindup,
-            (LocomotionState::Grounded, GroundActionPhase::LandRecovery(_)) => Self::Land,
-            (LocomotionState::Grounded, GroundActionPhase::Idle) => Self::Sustained(if moving {
-                SustainedPose::Walk
-            } else {
-                SustainedPose::Idle
-            }),
+            (LocomotionState::Grounded, Some(GroundActionFrame::JumpWindup)) => Self::JumpWindup,
+            (LocomotionState::Grounded, Some(GroundActionFrame::LandRecovery)) => Self::Land,
+            (LocomotionState::Grounded, None | Some(GroundActionFrame::JumpTakeoff)) => {
+                Self::Sustained(if moving {
+                    SustainedPose::Walk
+                } else {
+                    SustainedPose::Idle
+                })
+            }
         }
     }
 }
@@ -83,7 +85,7 @@ pub(super) struct CharacterAnimationMotion {
     plane_velocity: Vec2,
     world_to_body: Quat,
     pending_dash: Option<(Dir3, Duration)>,
-    dash_active: bool,
+    dash_in_progress: bool,
     pub(super) additional_actions: BTreeSet<String>,
 }
 
@@ -126,7 +128,7 @@ impl CharacterAnimationMotion {
 pub(super) fn on_dash(dash: On<DashStarted>, mut characters: Query<&mut CharacterAnimationMotion>) {
     if let Ok(mut motion) = characters.get_mut(dash.entity) {
         motion.pending_dash = Some((dash.direction, dash.duration));
-        motion.dash_active = true;
+        motion.dash_in_progress = true;
     }
 }
 
@@ -136,7 +138,7 @@ pub(super) fn on_dash_end(
 ) {
     if let Ok(mut motion) = characters.get_mut(dash.entity) {
         motion.pending_dash = None;
-        motion.dash_active = false;
+        motion.dash_in_progress = false;
     }
 }
 
@@ -161,7 +163,7 @@ pub(super) fn sample_character_motion(
         motion.plane_velocity = plane_velocity;
         motion.pose = MotionPose::sample(
             *locomotion,
-            actions.phase,
+            actions.scheduled_frame(),
             plane_velocity.length_squared() > f32::EPSILON,
             crouch.active,
         );
@@ -417,7 +419,7 @@ pub(super) fn play_character_motion(
                     continue;
                 }
                 OneShotKind::Dash { facing, .. }
-                    if *control == LocalControl::Playing && motion.dash_active =>
+                    if *control == LocalControl::Playing && motion.dash_in_progress =>
                 {
                     playback.look.facing = Some(facing);
                     continue;

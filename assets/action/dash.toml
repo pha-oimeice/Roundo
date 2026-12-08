@@ -1,7 +1,7 @@
-# Travel distance without collision; a blocking hit can end the action early.
-distance = 2.0
+# Unobstructed distance across all three phases.
+distance = 1.75
 
 [timing]
-windup_ticks = 0
-active_ticks = 16
-recovery_ticks = 0
+windup_ticks = 2
+active_ticks = 10
+recovery_ticks = 2

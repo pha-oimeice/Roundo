@@ -31,8 +31,10 @@ impl ReadConfig for DashActionFile {}
 pub struct CharacterActionConfig {
     pub jump_windup_ticks: NonZeroU32,
     pub land_recovery_ticks: NonZeroU32,
-    pub dash_distance: f32,
+    pub dash_distance_per_tick: f32,
+    pub dash_windup_ticks: u32,
     pub dash_active_ticks: NonZeroU32,
+    pub dash_recovery_ticks: u32,
 }
 
 impl CharacterActionConfig {
@@ -54,23 +56,29 @@ impl CharacterActionConfig {
             .ok_or_else(|| {
                 format!("{}: land requires positive recovery_ticks and zero windup_ticks and active_ticks", land_path.display())
             })?;
-        let dash_active_ticks = NonZeroU32::new(dash.timing.active_ticks)
-            .filter(|_| dash.timing.windup_ticks == 0 && dash.timing.recovery_ticks == 0)
-            .ok_or_else(|| {
-                format!("{}: dash requires positive active_ticks and zero windup_ticks and recovery_ticks", dash_path.display())
-            })?;
-        let distance_per_tick = dash.distance / dash_active_ticks.get() as f32;
-        if !distance_per_tick.is_finite() || distance_per_tick <= 0.0 {
+        let dash_active_ticks = NonZeroU32::new(dash.timing.active_ticks).ok_or_else(|| {
+            format!(
+                "{}: dash requires positive active_ticks",
+                dash_path.display()
+            )
+        })?;
+        let dash_total_ticks = u64::from(dash.timing.windup_ticks)
+            + u64::from(dash_active_ticks.get())
+            + u64::from(dash.timing.recovery_ticks);
+        let dash_distance_per_tick = dash.distance / dash_total_ticks as f32;
+        if !dash_distance_per_tick.is_finite() || dash_distance_per_tick <= 0.0 {
             return Err(format!(
-                "{}: distance must give a finite, positive displacement per active tick",
+                "{}: distance must give a finite, positive displacement per dash tick",
                 dash_path.display()
             ));
         }
         Ok(Self {
             jump_windup_ticks,
             land_recovery_ticks,
-            dash_distance: dash.distance,
+            dash_distance_per_tick,
+            dash_windup_ticks: dash.timing.windup_ticks,
             dash_active_ticks,
+            dash_recovery_ticks: dash.timing.recovery_ticks,
         })
     }
 }

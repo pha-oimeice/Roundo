@@ -13,9 +13,9 @@ use bevy_enhanced_input::prelude::*;
 use roundo_contracts::PlayerId;
 use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
-    ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, CreaturePrototype, Crouch, Dash,
-    EnvironmentSample, GroundActions, GroundLocomotion, KinematicVelocity, LocalMovementView,
-    LocomotionState,
+    CommittedActions, ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, CreaturePrototype,
+    Crouch, Dash, EnvironmentSample, GroundActions, GroundLocomotion, KinematicVelocity,
+    LocalMovementView, LocomotionState,
 };
 use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
@@ -41,6 +41,7 @@ use super::{
     },
 };
 
+mod action_debug;
 mod animation;
 mod item_space_view;
 mod model;
@@ -144,6 +145,7 @@ impl Plugin for LocalGamePlugin {
         let actions = CharacterActionConfig::load(&super::bundled_assets_root())
             .unwrap_or_else(|error| panic!("{error}"));
         app.insert_resource(LocalActionSettings(actions))
+            .init_resource::<action_debug::ActionFrameMaterials>()
             .init_state::<LocalScreen>()
             .init_resource::<LocalControl>()
             .init_resource::<LocalTerrain>()
@@ -219,6 +221,7 @@ impl Plugin for LocalGamePlugin {
             .add_systems(
                 PostUpdate,
                 (
+                    action_debug::sync_action_frame_tint.before(bevy::asset::AssetEventSystems),
                     sync_view
                         .after(CameraUpdateSystems)
                         .before(TransformSystems::Propagate),
@@ -479,8 +482,13 @@ fn activate_local_character(
         .player_entity(player.id)
         .expect("active local player");
     let actions = &action_settings.0;
-    let dash = Dash::new(actions.dash_distance, actions.dash_active_ticks)
-        .expect("validated local dash settings");
+    let dash = Dash::new(
+        actions.dash_distance_per_tick,
+        actions.dash_windup_ticks,
+        actions.dash_active_ticks,
+        actions.dash_recovery_ticks,
+    )
+    .expect("validated local dash settings");
     commands
         .entity(character)
         .insert((
@@ -489,6 +497,7 @@ fn activate_local_character(
             LocalIntent::default(),
             LocalMovementView::default(),
             LocalCreatureDebugVisual::default(),
+            CommittedActions::default(),
             CharacterAnimationMotion::default(),
             crouch,
             dash,

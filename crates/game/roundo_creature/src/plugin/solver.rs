@@ -2,10 +2,10 @@
 
 use super::{GroundContact, GroundJumped, JumpInputLatch};
 use crate::{
-    AabbDimensions, BodyOrientation, ContactTolerance, Crouch, Dash, EnvironmentSample, GazeAction,
-    GazeControl, GazeOrientation, GroundActionPhase, GroundActions, GroundHorizontalMovement,
-    GroundJump, GroundLocomotion, KinematicVelocity, LocalMovementView, LocomotionState,
-    MovementAction,
+    AabbDimensions, BodyOrientation, CommittedActions, ContactTolerance, Crouch, Dash,
+    EnvironmentSample, GazeAction, GazeControl, GazeOrientation, GroundActionFrame, GroundActions,
+    GroundHorizontalMovement, GroundJump, GroundLocomotion, KinematicVelocity, LocalMovementView,
+    LocomotionState, MovementAction,
     collision::move_aabb,
     formula::{snap_distance, surface_direction, surface_is_legal},
 };
@@ -17,8 +17,8 @@ use avian3d::{
     },
 };
 use bevy::prelude::{
-    Commands, DetectChanges, Dir3, Entity, Fixed, Quat, Query, Ref, Res, Time, Transform, Vec3,
-    With,
+    Commands, DetectChanges, DetectChangesMut, Dir3, Entity, Fixed, Quat, Query, Ref, Res, Time,
+    Transform, Vec3, With,
 };
 
 /// The same derived shape is used by Avian physics, sweeps and support probes.
@@ -59,6 +59,7 @@ pub(super) fn solve_creatures(
                 Option<&mut Dash>,
                 Option<&mut GroundActions>,
                 Option<&Crouch>,
+                Option<&mut CommittedActions>,
             ),
             Option<(&mut GazeAction, &GazeControl)>,
             Option<&EnvironmentSample>,
@@ -85,7 +86,7 @@ pub(super) fn solve_creatures(
         mut transform,
         mut body,
         mut gaze,
-        (movement, movement_view, mut dash, mut ground_actions, crouch),
+        (movement, movement_view, mut dash, mut ground_actions, crouch, committed_actions),
         mut gaze_intent,
         environment,
         mut state,
@@ -163,17 +164,13 @@ pub(super) fn solve_creatures(
                 hovering = !was_hovering;
             }
         }
-        let phase = ground_actions
+        let ground_ready = ground_actions
             .as_ref()
-            .map_or(GroundActionPhase::Idle, |action| action.phase);
-        let recovering = matches!(phase, GroundActionPhase::LandRecovery(_));
-        let mut interrupted_dash = None;
+            .and_then(|actions| actions.scheduled_frame())
+            .is_none();
+        let allow_dash_start = !was_hovering && !hovering && ground_ready;
         let dash_step = dash.as_deref_mut().and_then(|dash| {
-            if was_hovering || hovering {
-                interrupted_dash = dash.cancel(entity);
-                return None;
-            }
-            dash.step(entity, dt, phase == GroundActionPhase::Idle, || {
+            dash.step(entity, dt, allow_dash_start, || {
                 let mut axis = Vec3::from_array(input.local_axis).with_y(0.0);
                 if axis == Vec3::ZERO {
                     axis = Vec3::Z;
@@ -185,7 +182,7 @@ pub(super) fn solve_creatures(
                 Dir3::new(heading).expect("the dash plane has a valid tangent")
             })
         });
-        let timed_jump = ground_actions.as_mut().map(|actions| {
+        let ground_step = ground_actions.as_mut().and_then(|actions| {
             actions.advance_ground(
                 jump_pressed,
                 was_grounded
@@ -215,7 +212,7 @@ pub(super) fn solve_creatures(
             if let (Some(normal), Some((settings, _))) = (grounded_support, ground_ability) {
                 apply_ground_control(
                     &mut velocity.0,
-                    if recovering {
+                    if ground_step == Some(GroundActionFrame::LandRecovery) {
                         MovementAction::default()
                     } else {
                         input
@@ -226,29 +223,23 @@ pub(super) fn solve_creatures(
                     normal,
                     dt_seconds,
                 );
-                let takeoff = timed_jump.unwrap_or_else(|| {
+                let takeoff = if ground_actions.is_some() {
+                    ground_step == Some(GroundActionFrame::JumpTakeoff)
+                } else {
                     jump_requested && jump_latch.is_none() && jump_ability.is_some()
-                });
+                };
                 if takeoff {
                     let tangent = velocity.0 - normal * velocity.0.dot(normal);
                     velocity.0 = tangent + normal * settings.jump_speed;
                     jumped = true;
-                    if timed_jump.is_none() {
+                    if ground_actions.is_none() {
                         commands.entity(entity).insert(JumpInputLatch);
                     }
                 }
             }
         }
 
-        let result = move_aabb(
-            &mover,
-            entity,
-            aabb,
-            transform.translation,
-            velocity.0,
-            dt,
-            dash_step.is_some(),
-        );
+        let result = move_aabb(&mover, entity, aabb, transform.translation, velocity.0, dt);
         transform.translation = result.position;
         velocity.0 = result.velocity;
 
@@ -291,14 +282,31 @@ pub(super) fn solve_creatures(
         if !hovering && let Some(actions) = &mut ground_actions {
             actions.commit_support(was_grounded, contact.is_some());
         }
-        if let Some(ended) = interrupted_dash {
-            commands.trigger(ended);
+        if let Some(mut committed) = committed_actions {
+            let ground = if jumped {
+                Some(GroundActionFrame::JumpTakeoff)
+            } else {
+                ground_step.filter(|frame| match frame {
+                    GroundActionFrame::LandRecovery => true,
+                    GroundActionFrame::JumpTakeoff => false,
+                    GroundActionFrame::JumpWindup => {
+                        ground_actions
+                            .as_ref()
+                            .and_then(|actions| actions.scheduled_frame())
+                            == Some(*frame)
+                    }
+                })
+            };
+            committed.set_if_neq(CommittedActions {
+                dash: dash_step.as_ref().map(|step| step.phase),
+                ground,
+            });
         }
         if let Some(step) = dash_step {
             let ended = dash
                 .as_deref_mut()
                 .expect("dash step has a dash state")
-                .commit_step(entity, result.blocked);
+                .commit_step(entity);
             if let Some(started) = step.starts_dash {
                 commands.trigger(started);
             }
