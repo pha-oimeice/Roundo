@@ -1,5 +1,5 @@
+use roundo_proc_macro::impl_resource_access_token;
 use std::{
-    fmt,
     marker::PhantomData,
     sync::{Arc, atomic::Ordering},
 };
@@ -36,53 +36,8 @@ pub struct ModifyAccess<T: 'static, M: Storage = Local> {
     marker: PhantomData<(fn(T) -> T, M)>,
 }
 
-macro_rules! token_impl {
-    ($token:ident) => {
-        impl<T, M: Storage> $token<T, M> {
-            pub(crate) fn new(grant: GrantId) -> Self {
-                Self {
-                    grant,
-                    marker: PhantomData,
-                }
-            }
-
-            /// Retains this grant's administrative metadata, never the payload.
-            /// The exact Owner is still required for revocation.
-            pub fn grant_id(&self) -> GrantId {
-                self.grant.clone()
-            }
-
-            /// Target identity alone grants no data access or issuing authority.
-            pub fn resource_id(&self) -> &ResourceId {
-                self.grant.resource_id()
-            }
-
-            /// Instantaneous diagnostic validity, not a guard or lasting permit.
-            /// Actual access must use a matching protected scope; resource end
-            /// takes precedence over revocation when both are terminal.
-            pub fn check(&self) -> Result<(), AccessError> {
-                check(&self.grant)
-            }
-        }
-
-        impl<T, M: Storage> Clone for $token<T, M> {
-            fn clone(&self) -> Self {
-                Self::new(self.grant.clone())
-            }
-        }
-
-        impl<T, M: Storage> fmt::Debug for $token<T, M> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct(stringify!($token))
-                    .field("grant", &self.grant)
-                    .finish()
-            }
-        }
-    };
-}
-
-token_impl!(ReadAccess);
-token_impl!(ModifyAccess);
+impl_resource_access_token!(ReadAccess);
+impl_resource_access_token!(ModifyAccess);
 
 /// Borrowed lifetime protection with no Owner, registry or payload getter.
 /// Cannot be constructed by recipients, cloned, retained or used to issue grants.

@@ -26,10 +26,10 @@ pub use attributes::{
     LocomotionState,
 };
 pub use bundles::{CreatureMotionBundle, CreatureRuntimeBundle};
-pub use crouch::Crouch;
+pub use crouch::{Crouch, CrouchTopShifted};
 pub use dash::{Dash, DashEnded, DashStarted};
 pub use environment::EnvironmentSample;
-pub use ground_action::{GroundActionPhase, GroundActions};
+pub use ground_action::{GroundActionPhase, GroundActions, JumpInput};
 pub use plugin::{CreatureMotionPlugin, CreatureMotionSet, GroundJumped, commit_creature_motion};
 pub use prototypes::CreaturePrototype;
 pub use viewpoint::CreatureViewpoint;

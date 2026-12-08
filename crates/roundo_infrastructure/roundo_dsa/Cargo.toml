@@ -6,3 +6,4 @@ edition.workspace = true
 [dependencies]
 rand.workspace = true
 rand_chacha.workspace = true
+roundo_proc_macro.workspace = true

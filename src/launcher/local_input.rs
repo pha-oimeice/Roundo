@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use bevy::{picking::pointer::PointerButton, prelude::*};
 use bevy_enhanced_input::prelude::*;
+use roundo_creature::JumpInput;
 use roundo_infrastructure::user_config::{ClientInputKey, ClientSettingsConfig};
 use roundo_marionette::{
     LOOK_FUNCTION, MOVE_BACKWARD_FUNCTION, MOVE_DOWN_FUNCTION, MOVE_FORWARD_FUNCTION,
@@ -172,7 +173,7 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             Function::Crouch => {
                 commands.spawn((function, Action::<CrouchInput>::new(), context));
             }
-            Function::Dash => {
+            Function::Dash | Function::Jump => {
                 commands.spawn((
                     function,
                     Action::<DigitalInput>::new(),
@@ -183,11 +184,7 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
                     context,
                 ));
             }
-            Function::Left
-            | Function::Right
-            | Function::Forward
-            | Function::Backward
-            | Function::Jump => {
+            Function::Left | Function::Right | Function::Forward | Function::Backward => {
                 commands.spawn((function, Action::<DigitalInput>::new(), context));
             }
             Function::DetachedUp
@@ -294,8 +291,7 @@ pub(super) struct LocalIntent {
     pub(super) pending_look: Vec2,
     pub(super) dash_pending: bool,
     pub(super) crouch_held: bool,
-    pub(super) jump_pending: bool,
-    jump_held: bool,
+    pub(super) jump: JumpInput,
     capturing: bool,
 }
 
@@ -351,9 +347,11 @@ pub(super) fn sample_actions(
         }
     }
     intent.movement = movement;
-    // Preserve a press that starts and ends between fixed steps.
-    intent.jump_pending |= jump && !intent.jump_held;
-    intent.jump_held = jump;
+    // Distinct press edges can arrive before the same fixed step.
+    if jump && !intent.jump.held {
+        intent.jump.presses = intent.jump.presses.saturating_add(1);
+    }
+    intent.jump.held = jump;
     intent.capturing = true;
 }
 

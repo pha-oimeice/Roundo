@@ -10,7 +10,7 @@ use roundo_items::ItemInstanceId;
 
 use super::{
     GridView, LocalControl, LocalInventory, PlacedItem, Placement, SELECTION_COLOR, grid::Grid,
-    panels::Panels,
+    interaction::hovered_cell, panels::Panels,
 };
 use crate::launcher::launcher_ui::DIVIDER;
 
@@ -218,6 +218,13 @@ pub(super) fn render_inventory(
     match &entries {
         Ok(entries) => {
             *last_error = None;
+            let hovered = if drag.is_none() && !view.selecting_area() {
+                hovered_cell(view)
+                    .and_then(|cell| pick_item(cell, entries))
+                    .map(|item| item.id)
+            } else {
+                None
+            };
             for item in entries {
                 let min = origin + item.placement.position.as_dvec2();
                 let size = item.placement.size.as_dvec2();
@@ -245,15 +252,13 @@ pub(super) fn render_inventory(
                 } else {
                     Color::WHITE
                 });
-                desired.insert(
-                    ItemTile::Item(item.id),
-                    (
-                        node,
-                        ZIndex(layer),
-                        BackgroundColor(DIVIDER.with_alpha(opacity)),
-                        border,
-                    ),
-                );
+                let tint = if hovered == Some(item.id) {
+                    SELECTION_COLOR
+                } else {
+                    DIVIDER
+                };
+                let fill = BackgroundColor(tint.with_alpha(opacity));
+                desired.insert(ItemTile::Item(item.id), (node, ZIndex(layer), fill, border));
             }
         }
         Err(error) => {

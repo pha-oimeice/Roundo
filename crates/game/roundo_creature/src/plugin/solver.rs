@@ -2,7 +2,7 @@
 
 use super::{GroundContact, GroundJumped, JumpInputLatch};
 use crate::{
-    AabbDimensions, BodyOrientation, ContactTolerance, Dash, EnvironmentSample, GazeAction,
+    AabbDimensions, BodyOrientation, ContactTolerance, Crouch, Dash, EnvironmentSample, GazeAction,
     GazeControl, GazeOrientation, GroundActionPhase, GroundActions, GroundHorizontalMovement,
     GroundJump, GroundLocomotion, KinematicVelocity, LocalMovementView, LocomotionState,
     MovementAction,
@@ -58,6 +58,7 @@ pub(super) fn solve_creatures(
                 Option<&LocalMovementView>,
                 Option<&mut Dash>,
                 Option<&mut GroundActions>,
+                Option<&Crouch>,
             ),
             Option<(&mut GazeAction, &GazeControl)>,
             Option<&EnvironmentSample>,
@@ -84,7 +85,7 @@ pub(super) fn solve_creatures(
         mut transform,
         mut body,
         mut gaze,
-        (movement, movement_view, mut dash, mut ground_actions),
+        (movement, movement_view, mut dash, mut ground_actions, crouch),
         mut gaze_intent,
         environment,
         mut state,
@@ -111,6 +112,9 @@ pub(super) fn solve_creatures(
         let support_force = environment.gravity;
         let support_direction = support_force.normalize_or_zero();
         let was_grounded = *state == LocomotionState::Grounded;
+        let has_jump_ability = ground_ability.is_some() && jump_ability.is_some();
+        let was_hovering =
+            *state == LocomotionState::Hovering && ground_actions.is_some() && has_jump_ability;
         let probe_support = ground_actions
             .as_deref()
             .is_some_and(GroundActions::needs_support_probe)
@@ -118,17 +122,21 @@ pub(super) fn solve_creatures(
         let fallback = previous_contact
             .filter(|_| !probe_support)
             .map(|contact| contact.normal);
-        let support = fallback.or_else(|| {
-            ground_normal(
-                &spatial,
-                &sensors,
-                entity,
-                aabb,
-                &transform,
-                tolerance.0,
-                support_direction,
-            )
-        });
+        let support = if was_hovering && !probe_support {
+            None
+        } else {
+            fallback.or_else(|| {
+                ground_normal(
+                    &spatial,
+                    &sensors,
+                    entity,
+                    aabb,
+                    &transform,
+                    tolerance.0,
+                    support_direction,
+                )
+            })
+        };
         let grounded_support = support.filter(|normal| surface_is_legal(support_force, *normal));
         let input = movement.copied().unwrap_or_default();
         let jump_requested = input.local_axis[1] > 0.1;
@@ -142,11 +150,29 @@ pub(super) fn solve_creatures(
         let body_up = -support_direction;
         let locomotion_body = (body_up.length_squared() > f32::EPSILON)
             .then(|| Quat::from_rotation_arc(Vec3::Y, body_up));
+        let mut hovering = was_hovering;
+        let mut jump_pressed = false;
+        if let Some(actions) = &mut ground_actions {
+            let presses = std::mem::take(&mut actions.jump.presses);
+            jump_pressed = presses != 0;
+            let airborne = matches!(
+                *state,
+                LocomotionState::Floating | LocomotionState::Hovering
+            );
+            if actions.advance_hover(presses, airborne && has_jump_ability) {
+                hovering = !was_hovering;
+            }
+        }
         let phase = ground_actions
             .as_ref()
             .map_or(GroundActionPhase::Idle, |action| action.phase);
         let recovering = matches!(phase, GroundActionPhase::LandRecovery(_));
+        let mut interrupted_dash = None;
         let dash_step = dash.as_deref_mut().and_then(|dash| {
+            if was_hovering || hovering {
+                interrupted_dash = dash.cancel(entity);
+                return None;
+            }
             dash.step(entity, dt, phase == GroundActionPhase::Idle, || {
                 let mut axis = Vec3::from_array(input.local_axis).with_y(0.0);
                 if axis == Vec3::ZERO {
@@ -160,17 +186,30 @@ pub(super) fn solve_creatures(
             })
         });
         let timed_jump = ground_actions.as_mut().map(|actions| {
-            actions.advance(
+            actions.advance_ground(
+                jump_pressed,
                 was_grounded
                     && grounded_support.is_some()
-                    && ground_ability.is_some()
-                    && jump_ability.is_some()
+                    && has_jump_ability
                     && dash_step.is_none(),
             )
         });
         let mut jumped = false;
         if let Some(step) = &dash_step {
             velocity.0 = step.velocity;
+        } else if hovering {
+            let ascend = ground_actions
+                .as_ref()
+                .is_some_and(|actions| actions.jump.held);
+            let descend = crouch.is_some_and(|crouch| crouch.requested);
+            let (settings, _) = ground_ability.expect("hover has locomotion settings");
+            velocity.0 = hover_velocity(
+                input,
+                f32::from(ascend) - f32::from(descend),
+                settings.max_speed,
+                movement_rotation,
+                locomotion_body.unwrap_or(body.0),
+            );
         } else {
             velocity.0 += support_force * dt_seconds;
             if let (Some(normal), Some((settings, _))) = (grounded_support, ground_ability) {
@@ -213,8 +252,8 @@ pub(super) fn solve_creatures(
         transform.translation = result.position;
         velocity.0 = result.velocity;
 
-        // A deliberate jump cannot be immediately reclassified by its old floor.
-        let contact = if jumped {
+        // Hovering and deliberate takeoff cannot be reclassified by floor contact.
+        let contact = if jumped || hovering {
             None
         } else {
             result
@@ -242,11 +281,18 @@ pub(super) fn solve_creatures(
             *state = LocomotionState::Grounded;
             commands.entity(entity).insert(GroundContact { normal });
         } else {
-            *state = LocomotionState::Floating;
+            *state = if hovering {
+                LocomotionState::Hovering
+            } else {
+                LocomotionState::Floating
+            };
             commands.entity(entity).remove::<GroundContact>();
         }
-        if let Some(actions) = &mut ground_actions {
+        if !hovering && let Some(actions) = &mut ground_actions {
             actions.commit_support(was_grounded, contact.is_some());
+        }
+        if let Some(ended) = interrupted_dash {
+            commands.trigger(ended);
         }
         if let Some(step) = dash_step {
             let ended = dash
@@ -272,6 +318,20 @@ pub(super) fn solve_creatures(
 
 fn valid_motion_inputs(velocity: Vec3, position: Vec3) -> bool {
     velocity.is_finite() && position.is_finite()
+}
+
+fn hover_velocity(
+    input: MovementAction,
+    vertical: f32,
+    speed: f32,
+    gaze: Quat,
+    body: Quat,
+) -> Vec3 {
+    let axis = Vec3::from_array(input.local_axis).with_y(0.0);
+    let up = body * Vec3::Y;
+    let direction = surface_direction(axis, gaze, up, body * Vec3::NEG_Z);
+    let desired = direction * axis.length().min(1.0) + up * vertical;
+    desired.clamp_length_max(1.0) * speed
 }
 
 fn apply_ground_control(

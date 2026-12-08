@@ -22,6 +22,8 @@ pub enum LocomotionState {
     Grounded,
     #[default]
     Floating,
+    /// Controlled flight: gravity is suspended, but collisions remain enabled.
+    Hovering,
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct KinematicMass(pub f32);
@@ -50,6 +52,7 @@ pub struct GroundLocomotion {
 impl GroundLocomotion {
     /// Conservative displacement bound before collision, including existing
     /// momentum, gravity, horizontal control and a possible ground jump.
+    /// Hover movement is also bounded by the same `max_speed`.
     /// Requires finite vectors and a finite nonnegative timestep. A non-finite
     /// result supplies no usable bound; readiness callers must close their gate.
     pub fn sweep_distance_bound(self, velocity: Vec3, gravity: Vec3, dt: f32) -> f32 {

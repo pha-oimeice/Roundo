@@ -63,7 +63,9 @@ impl MotionPose {
             return Self::Sustained(pose);
         }
         match (locomotion, phase) {
-            (LocomotionState::Floating, _) => Self::Sustained(SustainedPose::Airborne),
+            (LocomotionState::Floating | LocomotionState::Hovering, _) => {
+                Self::Sustained(SustainedPose::Airborne)
+            }
             (LocomotionState::Grounded, GroundActionPhase::JumpWindup(_)) => Self::JumpWindup,
             (LocomotionState::Grounded, GroundActionPhase::LandRecovery(_)) => Self::Land,
             (LocomotionState::Grounded, GroundActionPhase::Idle) => Self::Sustained(if moving {

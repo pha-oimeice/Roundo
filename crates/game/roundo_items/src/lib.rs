@@ -122,6 +122,7 @@ pub use declared::DeclaredItemData;
 pub use definitions::{
     ItemDefinitionLoadError, ItemDefinitionLoadErrorKind, ItemDefinitions, UnknownItemDefinition,
 };
+pub use roundo_proc_macro::{declare_item_type_data, declare_specialized_data};
 pub use runtime_setup::ItemRuntimeSetup;
 pub use store::ItemDataStore;
 

@@ -3,7 +3,7 @@ use bevy::{
     math::DVec2,
     picking::{
         hover::HoverMap,
-        pointer::{PointerAction, PointerButton, PointerId},
+        pointer::{PointerAction, PointerButton, PointerId, PointerLocation, PointerMap},
     },
     prelude::*,
     ui::{ComputedUiTargetCamera, UiGlobalTransform},
@@ -178,6 +178,8 @@ pub(super) fn route_pointer(
     controls: Res<ControlsState>,
     config: Res<ClientConfigStore>,
     hover: Res<HoverMap>,
+    pointer_map: Res<PointerMap>,
+    locations: Query<&PointerLocation>,
     window: Single<(Entity, &Window), With<PrimaryWindow>>,
     viewport: Single<(
         Entity,
@@ -198,12 +200,10 @@ pub(super) fn route_pointer(
         || window.cursor_position().is_none()
         || view.modify.is_some()
     {
+        view.hover_position = None;
         if view.gesture.is_some() {
             view.gesture = None;
         }
-        return;
-    }
-    if pointer.inputs.is_empty() {
         return;
     }
     let viewport_geometry = ui_camera
@@ -218,16 +218,33 @@ pub(super) fn route_pointer(
             ))
         });
     let Some((camera_viewport, target, scale)) = viewport_geometry else {
+        view.hover_position = None;
         if view.gesture.is_some() {
             view.gesture = None;
         }
         return;
     };
     let inverse = transform.inverse();
+    let viewport_point = |position: Vec2| {
+        inverse.transform_point2(position * scale - camera_viewport.min.as_vec2()) / node.size()
+    };
     let hovered = hover
         .0
         .get(&PointerId::Mouse)
         .is_some_and(|hits| hits.contains_key(&entity));
+    // Sample the live pointer even when it hasn't moved. Rendering resolves it
+    // against the latest pan, zoom and inventory snapshot.
+    let hover_position = pointer_map
+        .get_entity(PointerId::Mouse)
+        .filter(|_| hovered)
+        .and_then(|mouse| locations.get(mouse).ok())
+        .and_then(PointerLocation::location)
+        .filter(|location| location.target == target)
+        .map(|location| viewport_point(location.position))
+        .filter(|&point| inside_viewport(point));
+    if view.hover_position != hover_position {
+        view.hover_position = hover_position;
+    }
     let InventoryPointer {
         inputs,
         secondary_claimed,
@@ -236,10 +253,8 @@ pub(super) fn route_pointer(
         if input.location.target != target || view.modify.is_some() {
             continue;
         }
-        let point = inverse
-            .transform_point2(input.location.position * scale - camera_viewport.min.as_vec2())
-            / node.size();
-        let inside = point.cmpge(Vec2::splat(-0.5)).all() && point.cmplt(Vec2::splat(0.5)).all();
+        let point = viewport_point(input.location.position);
+        let inside = inside_viewport(point);
         let hit = (inside && hovered)
             .then(|| grid_hit(&view, point))
             .flatten();
@@ -352,6 +367,14 @@ fn begin(
         }
     };
     Ok(Some(Gesture { button, action }))
+}
+
+pub(super) fn hovered_cell(view: &GridView) -> Option<IVec2> {
+    grid_hit(view, view.hover_position?).map(|hit| hit.cell)
+}
+
+fn inside_viewport(point: Vec2) -> bool {
+    point.cmpge(Vec2::splat(-0.5)).all() && point.cmplt(Vec2::splat(0.5)).all()
 }
 
 fn grid_hit(view: &GridView, normalized: Vec2) -> Option<GridHit> {

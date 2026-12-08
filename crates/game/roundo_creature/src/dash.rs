@@ -29,7 +29,7 @@ pub struct DashStarted {
     pub duration: Duration,
 }
 
-/// The motion solver committed the last dash step or stopped at an obstacle.
+/// The dash finished, hit an obstacle, or was interrupted by a locomotion change.
 #[derive(EntityEvent)]
 pub struct DashEnded {
     pub entity: Entity,
@@ -53,6 +53,11 @@ impl Dash {
         if self.active.is_none() {
             self.requested = true;
         }
+    }
+
+    pub(crate) fn cancel(&mut self, entity: Entity) -> Option<DashEnded> {
+        self.requested = false;
+        self.active.take().map(|_| DashEnded { entity })
     }
 
     /// Bounds the displacement of any one dash motion step.
@@ -113,8 +118,7 @@ impl Dash {
             .as_ref()
             .expect("committed dash step was started");
         if blocked || dash.remaining_ticks == 0 {
-            self.active = None;
-            Some(DashEnded { entity })
+            self.cancel(entity)
         } else {
             None
         }

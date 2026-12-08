@@ -1,12 +1,6 @@
 //! Shared World-local game values.
 
-macro_rules! identifier {
-    ($name:ident) => {
-        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        #[repr(transparent)]
-        pub struct $name(pub u64);
-    };
-}
+use roundo_proc_macro::identifier;
 
 identifier!(ControllerId);
 identifier!(LocalCoordinateId);

@@ -9,6 +9,7 @@ bevy.workspace = true
 log.workspace = true
 roundo_contracts.workspace = true
 roundo_infrastructure.workspace = true
+roundo_proc_macro.workspace = true
 serde.workspace = true
 [features]
 dev = [

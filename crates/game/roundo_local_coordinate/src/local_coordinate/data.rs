@@ -4,15 +4,19 @@ use roundo_contracts::LocalCoordinateId;
 use roundo_infrastructure::{
     dsa::data_structure::tree::{BreadthFirstLosslessSvo, FixedDepthOctree},
     mod_manager::ResourceName,
-    toolbox::{CRUDRequest, macros::identifier},
+    toolbox::CRUDRequest,
 };
-use serde::{Deserialize, Serialize};
+use roundo_proc_macro::identifier;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Chunk edges are powers of two so local positions map directly to octree paths.
 pub const CHUNK_EDGE_LENGTH: i32 = crate::CHUNK_EDGE_LENGTH as i32;
-identifier!(AtomicVoxelId, u32);
+identifier!(
+    #[derive(serde::Deserialize, serde::Serialize)]
+    AtomicVoxelId,
+    u32
+);
 pub type AtomicVoxel = AtomicVoxelId;
 
 pub const EMPTY_VOXEL_ID: AtomicVoxelId = AtomicVoxelId(0);

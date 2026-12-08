@@ -43,6 +43,7 @@ members = [
     "crates/roundo_infrastructure/roundo_networking",
     "crates/roundo_infrastructure/roundo_networking/proc_macro",
     "crates/roundo_infrastructure/roundo_networking/roundo_quinnet",
+    "crates/roundo_infrastructure/roundo_proc_macro",
     "crates/roundo_infrastructure/roundo_toolbox",
     "crates/roundo_infrastructure/roundo_user_config",
     "crates/roundo_rendering",
@@ -110,6 +111,7 @@ roundo_dsa = { path = "crates/roundo_infrastructure/roundo_dsa" }
 roundo_mod_manager = { path = "crates/roundo_infrastructure/roundo_mod_manager" }
 roundo_networking = { path = "crates/roundo_infrastructure/roundo_networking" }
 roundo_networking_proc_macro = { path = "crates/roundo_infrastructure/roundo_networking/proc_macro" }
+roundo_proc_macro = { path = "crates/roundo_infrastructure/roundo_proc_macro" }
 roundo_quinnet = { path = "crates/roundo_infrastructure/roundo_networking/roundo_quinnet" }
 roundo_toolbox = { path = "crates/roundo_infrastructure/roundo_toolbox" }
 roundo_user_config = { path = "crates/roundo_infrastructure/roundo_user_config" }

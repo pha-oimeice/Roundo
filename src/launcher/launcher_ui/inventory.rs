@@ -73,6 +73,7 @@ pub(super) struct GridView {
     // Keep the chosen zoom for the local game session, even while the viewport is hidden.
     target_cells: u8,
     scroll_remainder: f64,
+    hover_position: Option<Vec2>,
     gesture: Option<interaction::Gesture>,
     inspect: Option<items::ItemSelection>,
     selected: HashMap<ItemId, ItemInstanceId>,
@@ -87,6 +88,7 @@ impl Default for GridView {
             visible_span: f64::from(MAX_VISIBLE_CELLS),
             target_cells: MAX_VISIBLE_CELLS,
             scroll_remainder: 0.0,
+            hover_position: None,
             gesture: None,
             inspect: None,
             selected: HashMap::new(),

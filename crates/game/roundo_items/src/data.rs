@@ -62,35 +62,3 @@ impl<T: ItemData<Shape = ItemTypeShape>> ItemTypeData for T {}
 /// Payloads for independent specialized slots.
 pub trait SpecializedData: ItemData<Shape = SpecializedShape> {}
 impl<T: ItemData<Shape = SpecializedShape>> SpecializedData for T {}
-
-#[macro_export]
-macro_rules! declare_item_type_data {
-    ($type:ty, $key:literal, $validator:expr) => {
-        impl $crate::__private::Sealed for $type {}
-        impl $crate::ItemData for $type {
-            type Shape = $crate::ItemTypeShape;
-            const KEY: $crate::ItemDataKey = $crate::ItemDataKey::from_source($key);
-
-            fn validate(&self) -> bool {
-                let validate: fn(&$type) -> bool = $validator;
-                validate(self)
-            }
-        }
-    };
-}
-
-#[macro_export]
-macro_rules! declare_specialized_data {
-    ($type:ty, $key:literal, $validator:expr) => {
-        impl $crate::__private::Sealed for $type {}
-        impl $crate::ItemData for $type {
-            type Shape = $crate::SpecializedShape;
-            const KEY: $crate::ItemDataKey = $crate::ItemDataKey::from_source($key);
-
-            fn validate(&self) -> bool {
-                let validate: fn(&$type) -> bool = $validator;
-                validate(self)
-            }
-        }
-    };
-}

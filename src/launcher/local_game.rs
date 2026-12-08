@@ -15,6 +15,7 @@ use roundo_controller::ControllerLifecyclePlugin;
 use roundo_creature::{
     ContactTolerance, CreatureMotionPlugin, CreatureMotionSet, CreaturePrototype, Crouch, Dash,
     EnvironmentSample, GroundActions, GroundLocomotion, KinematicVelocity, LocalMovementView,
+    LocomotionState,
 };
 use roundo_infrastructure::{
     dsa::algorithm::pcg::{infinite_spheres::InfiniteSphereGenerator, maze::MazeGenerator},
@@ -55,7 +56,7 @@ pub(super) use item_space_view::{FactoryManagerMode, enter_item_space, exit_item
 pub(super) use model::AvatarModelSelection;
 use model::{CharacterModelAssets, begin_avatar_session, prepare_avatar_switch};
 pub(super) use view::LocalView;
-use view::{LocalCameraFraming, project_intent, sample_orbit, sync_view};
+use view::{LocalCameraFraming, on_crouch_top_shifted, project_intent, sample_orbit, sync_view};
 
 pub(super) struct LocalGamePlugin;
 
@@ -496,7 +497,8 @@ fn activate_local_character(
             prototype.materialize(position, EnvironmentSample::default()),
         ))
         .observe(on_dash)
-        .observe(on_dash_end);
+        .observe(on_dash_end)
+        .observe(on_crouch_top_shifted);
     spawn_character_actions(&mut commands, character);
     avatars.stage(&mut commands, character, Transform::IDENTITY, model);
     commands.spawn((
@@ -588,6 +590,7 @@ fn check_motion_region(
             (
                 &Transform,
                 &Crouch,
+                &LocomotionState,
                 &KinematicVelocity,
                 &GroundLocomotion,
                 &Dash,
@@ -603,9 +606,10 @@ fn check_motion_region(
         *last_budget_error = None;
         return;
     };
-    let (pose, crouch, velocity, locomotion, dash, environment, tolerance) = *character;
+    let (pose, crouch, state, velocity, locomotion, dash, environment, tolerance) = *character;
     // Standing clearance and the same tick's motion must both be inside loaded terrain.
     let aabb = crouch.standing;
+    let standing_feet = crouch.standing_foot_position(pose.translation, *state);
     let interest = terrain
         .interest
         .as_ref()
@@ -615,7 +619,7 @@ fn check_motion_region(
         .expect("live local terrain transform")
         .affine()
         .inverse();
-    let center = aabb.center_at(pose.translation);
+    let center = aabb.center_at(standing_feet);
     let sweep = locomotion
         .sweep_distance_bound(velocity.0, environment.gravity, time.delta_secs())
         .max(dash.sweep_distance_bound());

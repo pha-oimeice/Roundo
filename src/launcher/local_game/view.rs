@@ -6,8 +6,8 @@ use avian3d::{
 };
 use bevy::{camera::CameraProjection, prelude::*};
 use roundo_creature::{
-    AabbDimensions, ContactTolerance, CreatureViewpoint, Crouch, Dash, GazeAction, GazeOrientation,
-    GroundActions, LocalMovementView, MovementAction,
+    AabbDimensions, ContactTolerance, CreatureViewpoint, Crouch, CrouchTopShifted, Dash,
+    GazeAction, GazeOrientation, GroundActions, JumpInput, LocalMovementView, MovementAction,
 };
 use roundo_infrastructure::user_config::ClientHeadLookConfig;
 use roundo_local_coordinate::VoxelRaycaster;
@@ -33,9 +33,9 @@ struct OrbitView {
     angles: Vec2,
     torso_yaw: f32,
     rear_yaw_side: Option<f32>,
-    previous_position: Option<Vec3>,
+    previous_eye: Option<Vec3>,
     follow_offset: Vec3,
-    height_offset: f32,
+    posture_offset_y: f32,
     focus: Option<FocusLine>,
 }
 
@@ -101,7 +101,7 @@ impl OrbitView {
 
     fn follow_correction(
         &mut self,
-        position: Vec3,
+        eye: Vec3,
         dead_zone_radius: f32,
         aabb: &AabbDimensions,
         recenter_lateral: bool,
@@ -109,9 +109,9 @@ impl OrbitView {
         // Keep lateral recentering horizontal regardless of orbit pitch.
         let yaw = Quat::from_rotation_y(self.angles.x);
         let displacement = self
-            .previous_position
-            .replace(position)
-            .map_or(Vec3::ZERO, |previous| position - previous);
+            .previous_eye
+            .replace(eye)
+            .map_or(Vec3::ZERO, |previous| eye - previous);
         let travel = yaw.inverse() * displacement;
         self.follow_offset = (self.follow_offset + travel).clamp_length_max(dead_zone_radius);
         if recenter_lateral {
@@ -237,8 +237,11 @@ pub(super) fn project_intent(
         mut movement_view,
     ) = character.into_inner();
     let dash_requested = std::mem::take(&mut intent.dash_pending);
-    let jump_requested = std::mem::take(&mut intent.jump_pending);
-    ground_actions.jump_requested = false;
+    let jump = JumpInput {
+        presses: std::mem::take(&mut intent.jump.presses),
+        held: intent.jump.held,
+    };
+    ground_actions.jump = JumpInput::default();
     if !terrain.ready_for_motion {
         return;
     }
@@ -251,7 +254,7 @@ pub(super) fn project_intent(
     }
     let axis = intent.movement.clamp_length_max(1.0);
     *movement = MovementAction::new(axis.to_array()).expect("validated local movement axis");
-    ground_actions.jump_requested = jump_requested;
+    ground_actions.jump = jump;
     if dash_requested {
         dash.request();
     }
@@ -288,6 +291,23 @@ fn viewpoint(aabb: &AabbDimensions, tolerance: &ContactTolerance, range: f32) ->
         *aabb,
     )
     .expect("valid local creature eye geometry")
+}
+
+pub(super) fn on_crouch_top_shifted(
+    shift: On<CrouchTopShifted>,
+    view: Option<Single<(&ChildOf, &mut LocalView)>>,
+) {
+    let Some(view) = view else { return };
+    let (parent, mut view) = view.into_inner();
+    if parent.parent() != shift.entity {
+        return;
+    }
+    let Some(orbit) = &mut view.orbit else { return };
+    // Track actual eye travel; smooth posture changes separately from the follow dead zone.
+    if let Some(previous) = &mut orbit.previous_eye {
+        previous.y += shift.delta_y;
+    }
+    orbit.posture_offset_y -= shift.delta_y;
 }
 
 pub(super) fn sync_view(
@@ -350,29 +370,30 @@ pub(super) fn sync_view(
     let camera_reference = viewpoint(frame, tolerance, max_distance);
     let nominal_eye = frame.center_offset() + camera_reference.eye_offset();
 
-    let (orbit_camera, height_offset) = if let Some(orbit) = &mut view.orbit {
+    let (orbit_camera, orbit_eye) = if let Some(orbit) = &mut view.orbit {
         let rotation = orbit.camera_rotation();
         let correction = orbit.follow_correction(
-            pose.translation,
+            ray.origin,
             settings.camera.follow_dead_zone_radius,
             frame,
             movement.local_axis[2] != 0.0,
         );
-        let target = first_person_eye.y - nominal_eye.y;
         let response = look_response(
             time.delta_secs(),
             settings.character.animations.transition_seconds,
         );
-        orbit.height_offset += (target - orbit.height_offset) * response;
-        (Some((rotation, correction)), orbit.height_offset)
+        orbit.posture_offset_y *= 1.0 - response;
+        (
+            Some((rotation, correction)),
+            first_person_eye + Vec3::Y * orbit.posture_offset_y,
+        )
     } else if view.avatar_preview {
         // Frame the avatar from the front without changing the selected camera mode.
         let rotation = Quat::from_rotation_y(yaw_pitch(gaze.0).x + PI);
-        (Some((rotation, Vec3::ZERO)), 0.0)
+        (Some((rotation, Vec3::ZERO)), nominal_eye)
     } else {
-        (None, 0.0)
+        (None, first_person_eye)
     };
-    let orbit_eye = nominal_eye + Vec3::Y * height_offset;
     let orbit_offset = orbit_camera.and_then(|(rotation, correction)| {
         // Keep the character below the focus ray and fit its height in the default framing.
         let half = frame.half_extents();
@@ -399,7 +420,7 @@ pub(super) fn sync_view(
         let nominal_offset = nominal_eye + direction * allowed;
         let clearance = ((nominal_offset - frame.center_offset()).abs() - half).max(Vec3::ZERO);
         (clearance.length_squared() > radius * radius)
-            .then_some(nominal_offset + Vec3::Y * height_offset)
+            .then_some(nominal_offset + (orbit_eye - nominal_eye))
     });
     // Obstructed orbit uses the same smoothed height. First person uses the
     // Creature's actual eye and gaze ray without an orbit transition.
