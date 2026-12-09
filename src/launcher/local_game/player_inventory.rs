@@ -1,4 +1,7 @@
-use std::{collections::HashMap, num::NonZeroUsize};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroUsize,
+};
 
 use bevy::{
     ecs::system::{SystemParam, SystemState},
@@ -18,46 +21,16 @@ use roundo_space::{DimensionProjection, Space};
 
 use super::LocalPlayer;
 
-#[derive(Clone, Copy)]
-pub(in crate::launcher) struct Placement {
-    pub(crate) position: IVec2,
-    pub(crate) size: UVec2,
-}
-
-impl Placement {
-    /// Integer outer edges in grid space: inclusive minimum and exclusive end.
-    pub(in crate::launcher) fn bounds(self) -> (I64Vec2, I64Vec2) {
-        let min = self.position.as_i64vec2();
-        (min, min + self.size.as_i64vec2())
-    }
-
-    pub(in crate::launcher) fn contains(self, cell: IVec2) -> bool {
-        let (min, end) = self.bounds();
-        let cell = cell.as_i64vec2();
-        cell.cmpge(min).all() && cell.cmplt(end).all()
-    }
-
-    pub(in crate::launcher) fn translated(self, delta: I64Vec2) -> Option<Self> {
-        let position = self.position.as_i64vec2().checked_add(delta)?;
-        Some(Self {
-            position: IVec2::new(
-                i32::try_from(position.x).ok()?,
-                i32::try_from(position.y).ok()?,
-            ),
-            ..self
-        })
-    }
-
-    fn overlaps(self, other: Self) -> bool {
-        let (min, end) = self.bounds();
-        let (other_min, other_end) = other.bounds();
-        min.cmplt(other_end).all() && other_min.cmplt(end).all()
-    }
+pub(in crate::launcher) fn checked_grid_cell(cell: I64Vec2) -> Option<IVec2> {
+    Some(IVec2::new(
+        i32::try_from(cell.x).ok()?,
+        i32::try_from(cell.y).ok()?,
+    ))
 }
 
 #[derive(Clone)]
 struct InventoryItem {
-    placement: Placement,
+    cell: IVec2,
     projection: DimensionProjection,
 }
 
@@ -68,27 +41,12 @@ impl ItemData for InventoryItem {
     const KEY: ItemDataKey = ItemDataKey::from_source("roundo.inventory.projected-item.v1");
 
     fn validate(&self) -> bool {
-        self.projection.atom_dimensions == 0 && self.placement.size.cmpgt(UVec2::ZERO).all()
+        self.projection.atom_dimensions == 0
     }
 }
 
-// Initial instance data for local joins: (inventory footprint, inner dimension count).
-const DUMMY_ITEMS: [(Placement, usize); 2] = [
-    (
-        Placement {
-            position: IVec2::new(-4, -2),
-            size: UVec2::splat(3),
-        },
-        4,
-    ),
-    (
-        Placement {
-            position: IVec2::new(2, 1),
-            size: UVec2::splat(2),
-        },
-        3,
-    ),
-];
+// Initial instance data for local joins: (inventory cell, inner dimension count).
+const DUMMY_ITEMS: [(IVec2, usize); 2] = [(IVec2::new(-4, -2), 4), (IVec2::new(2, 1), 3)];
 const DUMMY_SPACE_EDGE: i64 = 8;
 
 #[derive(Resource)]
@@ -135,42 +93,37 @@ pub(super) fn create_player_inventory(
         handle,
         grants: HashMap::new(),
     };
-    let result = DUMMY_ITEMS
-        .into_iter()
-        .try_for_each(|(placement, dimensions)| {
-            let id = issuer.issue().map_err(|err| err.to_string())?;
-            let space =
-                Space::spawn(world, dimensions, DUMMY_SPACE_EDGE).map_err(|err| err.to_string())?;
-            let published = (|| {
-                let projection = space.project(world, 0).map_err(|err| err.to_string())?;
-                let (mut inventories, mut publisher) =
-                    state.get_mut(world).map_err(|err| err.to_string())?;
-                publisher
-                    .publish_held_instance(
-                        &mut inventories,
-                        handle,
-                        id,
-                        schema,
-                        InventoryItem {
-                            placement,
-                            projection,
-                        },
-                    )
-                    .map_err(|err| err.to_string())
-            })();
-            match published {
-                Ok(grants) => {
-                    inventory.grants.insert(id, grants);
-                    Ok(())
-                }
-                Err(error) => {
-                    space
-                        .destroy(world)
-                        .expect("unpublished item space is still live");
-                    Err(error)
-                }
+    let result = DUMMY_ITEMS.into_iter().try_for_each(|(cell, dimensions)| {
+        let id = issuer.issue().map_err(|err| err.to_string())?;
+        let space =
+            Space::spawn(world, dimensions, DUMMY_SPACE_EDGE).map_err(|err| err.to_string())?;
+        let published = (|| {
+            let projection = space.project(world, 0).map_err(|err| err.to_string())?;
+            let (mut inventories, mut publisher) =
+                state.get_mut(world).map_err(|err| err.to_string())?;
+            publisher
+                .publish_held_instance(
+                    &mut inventories,
+                    handle,
+                    id,
+                    schema,
+                    InventoryItem { cell, projection },
+                )
+                .map_err(|err| err.to_string())
+        })();
+        match published {
+            Ok(grants) => {
+                inventory.grants.insert(id, grants);
+                Ok(())
             }
-        });
+            Err(error) => {
+                space
+                    .destroy(world)
+                    .expect("unpublished item space is still live");
+                Err(error)
+            }
+        }
+    });
     if result.is_ok() {
         world.entity_mut(entity).insert(inventory);
     } else {
@@ -215,7 +168,7 @@ fn retire(world: &mut World, inventory: PlayerInventory) {
 pub(in crate::launcher) struct PlacedItem {
     pub(crate) id: ItemId,
     pub(crate) instance: ItemInstanceId,
-    pub(crate) placement: Placement,
+    pub(crate) cell: IVec2,
 }
 
 #[derive(SystemParam)]
@@ -277,7 +230,7 @@ impl LocalInventory<'_, '_> {
                 Ok(PlacedItem {
                     id,
                     instance: read.instance_id().clone(),
-                    placement: self.read_item(id, read, |item| item.placement)?,
+                    cell: self.read_item(id, read, |item| item.cell)?,
                 })
             })
             .collect()
@@ -328,13 +281,18 @@ impl LocalInventory<'_, '_> {
                     "An item instance or its move grant is no longer current".to_owned()
                 })?;
             let mut item = self.read_item(id, read, InventoryItem::clone)?;
-            item.placement = item.placement.translated(delta).ok_or_else(|| {
-                "An item destination is outside the grid coordinate range".to_owned()
-            })?;
+            item.cell = item
+                .cell
+                .as_i64vec2()
+                .checked_add(delta)
+                .and_then(checked_grid_cell)
+                .ok_or_else(|| {
+                    "An item destination is outside the grid coordinate range".to_owned()
+                })?;
             updates.insert(id, (modify, item));
         }
-        // A shared translation preserves separation within the moving group.
-        // Only its destinations can newly intersect stationary items.
+        // A shared translation preserves distinct cells within the moving group.
+        let targets: HashSet<_> = updates.values().map(|(_, item)| item.cell).collect();
         for id in self
             .inventories
             .items(handle)
@@ -347,12 +305,9 @@ impl LocalInventory<'_, '_> {
                 .grants
                 .get(&id)
                 .ok_or_else(|| format!("Inventory item {id:?} has no read grant"))?;
-            let stationary = self.read_item(id, read, |item| item.placement)?;
-            if updates
-                .values()
-                .any(|(_, target)| target.placement.overlaps(stationary))
-            {
-                return Err("An item destination overlaps another inventory item".into());
+            let cell = self.read_item(id, read, |item| item.cell)?;
+            if targets.contains(&cell) {
+                return Err("An item destination cell is already occupied".into());
             }
         }
         self.items

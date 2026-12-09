@@ -7,11 +7,11 @@ use bevy::{
 };
 
 use super::{
-    GridView, PlacedItem, SELECTION_COLOR,
+    BACKGROUND, GridView, PlacedItem, SELECTION_COLOR,
     items::{ItemSelection, ItemTile},
 };
 use crate::launcher::{
-    launcher_ui::{DIVIDER, SIDEBAR, show_node},
+    launcher_ui::{DIVIDER, show_node},
     local_game::enter_item_space,
 };
 
@@ -58,7 +58,7 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, viewport: Entity, fon
                     border: UiRect::all(px(1)),
                     ..Default::default()
                 },
-                BackgroundColor(SIDEBAR),
+                BackgroundColor(BACKGROUND),
                 BorderColor::all(DIVIDER),
                 Pickable::default(),
             ))
@@ -109,7 +109,7 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, viewport: Entity, fon
             padding: UiRect::axes(px(8), px(4)),
             ..Default::default()
         },
-        BackgroundColor(SIDEBAR),
+        BackgroundColor(BACKGROUND),
         ZIndex(i32::MAX),
     ));
 }
@@ -268,13 +268,10 @@ impl Panels<'_, '_> {
 }
 
 fn item_details(item: &PlacedItem) -> String {
-    let placement = item.placement;
     format!(
-        "Item ID\n{}\n\nSize\n{} × {}\n\nGrid Position\n({}, {})",
+        "Item ID\n{}\n\nGrid Position\n({}, {})",
         item.id.as_u128(),
-        placement.size.x,
-        placement.size.y,
-        placement.position.x,
-        placement.position.y
+        item.cell.x,
+        item.cell.y
     )
 }

@@ -14,10 +14,10 @@ use roundo_items::ItemInstanceId;
 
 use super::super::local_game::{
     FactoryManagerMode, LocalControl, LocalScreen,
-    player_inventory::{LocalInventory, PlacedItem, Placement},
+    player_inventory::{LocalInventory, PlacedItem, checked_grid_cell},
 };
 use super::{
-    LauncherFont, MENU_PANEL_INSET, SIDEBAR, UI_MOTION_INTERVAL, cursor_motion::CursorMotion,
+    BACKGROUND, LauncherFont, MENU_PANEL_INSET, UI_MOTION_INTERVAL, cursor_motion::CursorMotion,
     show_node,
 };
 
@@ -180,7 +180,7 @@ fn spawn_inventory(mut commands: Commands, font: Res<LauncherFont>) {
             LayoutConfig {
                 use_rounding: false,
             },
-            BackgroundColor(SIDEBAR),
+            BackgroundColor(BACKGROUND),
             Outline::default(),
             Pickable::default(),
         ))

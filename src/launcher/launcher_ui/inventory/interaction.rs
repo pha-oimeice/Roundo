@@ -11,7 +11,7 @@ use bevy::{
 };
 
 use super::{
-    GridView, InventoryPointer, LocalControl, LocalInventory, Placement,
+    GridView, InventoryPointer, LocalControl, LocalInventory,
     items::{ItemDrag, ItemSelection, pick_item},
 };
 use crate::launcher::{
@@ -60,9 +60,9 @@ impl SelectionBox {
         min.cmplt(end).all().then_some(Self { min, end })
     }
 
-    pub(super) fn intersects(&self, placement: Placement) -> bool {
-        let (min, end) = placement.bounds();
-        self.min.cmplt(end.as_dvec2()).all() && min.as_dvec2().cmplt(self.end).all()
+    pub(super) fn intersects_cell(&self, cell: IVec2) -> bool {
+        let min = cell.as_dvec2();
+        self.min.cmplt(min + DVec2::ONE).all() && min.cmplt(self.end).all()
     }
 }
 
@@ -135,7 +135,7 @@ impl Gesture {
                     view.selected = inventory
                         .snapshot()?
                         .into_iter()
-                        .filter(|item| area.intersects(item.placement))
+                        .filter(|item| area.intersects_cell(item.cell))
                         .map(|item| (item.id, item.instance))
                         .collect();
                 } else {

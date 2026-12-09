@@ -10,6 +10,7 @@ mod process_config;
 pub use character_action::CharacterActionConfig;
 pub use client_settings::*;
 pub use config_directory::ConfigDirectory;
+pub use config_document::ConfigTable;
 pub use launcher_records::{
     LauncherEntryId, LauncherRecord, LocalSaveRecord, LocalTerrainAlgorithm, ProfileRecord,
     RemoteServerRecord, SaveDirectory,

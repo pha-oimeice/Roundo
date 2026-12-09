@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use bevy::{color::Hsla, ecs::system::SystemParam, math::DVec2, prelude::*};
 
-use super::{GridView, MAX_VISIBLE_CELLS, Placement, SIDEBAR, items::ItemTile};
+use super::{BACKGROUND, GridView, MAX_VISIBLE_CELLS, items::ItemTile};
+use crate::launcher::launcher_ui::DIVIDER;
 
 #[derive(Clone, Copy)]
 enum Axis {
@@ -34,7 +37,7 @@ enum GridMark {
 pub(super) fn spawn_origin(commands: &mut Commands, viewport: Entity) {
     let color = Color::Hsla(Hsla {
         hue: 0.0,
-        ..Hsla::from(SIDEBAR)
+        ..Hsla::from(BACKGROUND)
     });
     for axis in [Axis::X, Axis::Y] {
         commands.spawn((
@@ -62,12 +65,11 @@ impl Grid<'_, '_> {
         commands: &mut Commands,
         viewport: Entity,
         view: &GridView,
-        occupied: impl Iterator<Item = Placement>,
+        occupied: &HashSet<IVec2>,
     ) {
         let span = view.visible_span;
         let origin = view.origin_offset();
         let to_percent = |cells: f64| percent((cells / span * 100.0) as f32);
-        let bounds: Vec<_> = occupied.map(Placement::bounds).collect();
         let mut layouts = Vec::new();
         let mut blocked = Vec::new();
         let first_boundary = -origin.floor();
@@ -82,13 +84,15 @@ impl Grid<'_, '_> {
                 }
                 let boundary = first_boundary[normal] + f64::from(index);
                 blocked.clear();
-                for &(min, end) in &bounds {
-                    // Stop at Item footprints. Item borders draw their own perimeter.
-                    if boundary < min[normal] as f64 || boundary > end[normal] as f64 {
+                for &cell in occupied {
+                    // Item borders draw the edges of occupied cells.
+                    let edge = f64::from(cell[normal]);
+                    if boundary != edge && boundary != edge + 1.0 {
                         continue;
                     }
-                    let from = (origin[tangent] + min[tangent] as f64).max(0.0);
-                    let to = (origin[tangent] + end[tangent] as f64).min(span);
+                    let start = origin[tangent] + f64::from(cell[tangent]);
+                    let from = start.max(0.0);
+                    let to = (start + 1.0).min(span);
                     if from < to {
                         blocked.push((from, to));
                     }
@@ -148,7 +152,7 @@ impl Grid<'_, '_> {
                 ChildOf(viewport),
                 GridMark::Line,
                 node,
-                BackgroundColor(Color::WHITE),
+                BackgroundColor(DIVIDER),
                 ZIndex(1),
                 Pickable::IGNORE,
             ));

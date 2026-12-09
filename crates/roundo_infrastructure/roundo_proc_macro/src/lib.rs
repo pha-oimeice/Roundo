@@ -1,11 +1,21 @@
 //! Compile-time generators for Roundo Rust APIs.
 
+mod currency;
 mod identifier;
 mod item_data;
 mod resource_access;
 
 use proc_macro::TokenStream;
-use syn::{Ident, parse_macro_input};
+use syn::{DeriveInput, Ident, parse_macro_input};
+
+/// Implements the compile-time currency identity and type reflection for a concrete struct.
+/// The configuration key defaults to the struct name; `#[currency(id = "...")]` overrides it.
+#[proc_macro_derive(Currency, attributes(currency))]
+pub fn derive_currency(input: TokenStream) -> TokenStream {
+    currency::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Defines a transparent identifier newtype, defaulting to `u64`.
 /// Extra attributes, such as Serde derives, are supplied by the caller.

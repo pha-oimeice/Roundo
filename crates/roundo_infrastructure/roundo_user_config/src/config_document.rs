@@ -21,6 +21,49 @@ pub(super) struct ConfigDocument {
     document: DocumentMut,
 }
 
+impl ReadConfig for toml::Table {}
+
+/// A lossless configuration snapshot for domains that validate their own TOML schema.
+/// Edits to `values` are local until `save` succeeds.
+pub struct ConfigTable {
+    pub values: toml::Table,
+    document: ConfigDocument,
+}
+
+impl ConfigTable {
+    /// A missing file starts as an empty table; other read and parse failures are errors.
+    pub fn open_optional(path: impl Into<PathBuf>) -> Result<Self, String> {
+        let document = ConfigDocument::open_optional(path.into())?;
+        let values = document.read()?;
+        Ok(Self { values, document })
+    }
+
+    /// Reads the matching read-only defaults from this file's group, e.g.
+    /// `config/server/default_config/gameplay.toml` for `config/server/gameplay.toml`.
+    /// A missing defaults file supplies no values; other failures are errors.
+    pub fn read_defaults(&self) -> Result<(PathBuf, toml::Table), String> {
+        let path = &self.document.path;
+        let name = path
+            .file_name()
+            .ok_or_else(|| format!("configuration path {} has no file name", path.display()))?;
+        let defaults = path.with_file_name("default_config").join(name);
+        let values = ConfigDocument::open_optional(defaults.clone())?.read()?;
+        Ok((defaults, values))
+    }
+
+    /// Saves the changed values without annotating the document. A concurrent
+    /// replacement by another configuration writer rejects a pending write.
+    pub fn save(mut self) -> Result<(), String> {
+        self.document.update(&self.values, None).map_err(|error| {
+            format!(
+                "cannot edit configuration {}: {error}",
+                self.document.path.display()
+            )
+        })?;
+        self.document.write_changes()
+    }
+}
+
 impl ConfigDocument {
     pub fn open(path: PathBuf) -> Result<Self, String> {
         Self::open_document(path, false)
@@ -63,7 +106,10 @@ impl ConfigDocument {
             return Ok(());
         }
         self.document = toml_edit::ser::to_document(initial).map_err(|error| {
-            format!("cannot initialize configuration {}: {error}", self.path.display())
+            format!(
+                "cannot initialize configuration {}: {error}",
+                self.path.display()
+            )
         })?;
         self.save::<T>()
     }
@@ -119,6 +165,10 @@ impl ConfigDocument {
             &mut Vec::new(),
             T::DEPRECATED_FIELDS,
         );
+        self.write_changes()
+    }
+
+    fn write_changes(self) -> Result<(), String> {
         let content = self.document.to_string();
         if content == self.source.as_deref().unwrap_or_default() {
             return Ok(());
