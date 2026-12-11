@@ -10,10 +10,11 @@ enum GroundActionProgress {
     LandRecovery(NonZeroU32),
 }
 
-/// Press edges since the last motion step and the current held state of Jump.
+/// Pending single-press and double-press inputs and the held state of Jump.
 #[derive(Clone, Copy, Default)]
 pub struct JumpInput {
-    pub presses: u32,
+    pub pressed: bool,
+    pub double_pressed: bool,
     pub held: bool,
 }
 
@@ -25,7 +26,6 @@ pub struct GroundActions {
     pub jump: JumpInput,
     jump_windup_ticks: NonZeroU32,
     land_recovery_ticks: NonZeroU32,
-    hover_toggle_ticks: Option<NonZeroU32>,
 }
 
 impl GroundActions {
@@ -35,7 +35,6 @@ impl GroundActions {
             jump: JumpInput::default(),
             jump_windup_ticks,
             land_recovery_ticks,
-            hover_toggle_ticks: None,
         }
     }
 
@@ -50,27 +49,16 @@ impl GroundActions {
     }
 
     pub(crate) fn needs_support_probe(&self) -> bool {
-        self.jump.presses != 0 || matches!(self.phase, GroundActionProgress::JumpWindup(_))
+        self.jump.pressed || matches!(self.phase, GroundActionProgress::JumpWindup(_))
     }
 
-    /// Tracks the first press in any locomotion state. A completed pair is
-    /// consumed immediately, but toggles hover only if its second press is airborne.
-    pub(crate) fn advance_hover(&mut self, presses: u32, can_toggle: bool) -> bool {
-        if presses >= 2 || (presses == 1 && self.hover_toggle_ticks.is_some()) {
-            self.hover_toggle_ticks = None;
-            if can_toggle {
-                self.phase = GroundActionProgress::Idle;
-            }
-            return can_toggle;
+    /// Consumes a double-press regardless of whether locomotion permits the toggle.
+    pub(crate) fn take_hover_toggle(&mut self, can_toggle: bool) -> bool {
+        if !std::mem::take(&mut self.jump.double_pressed) || !can_toggle {
+            return false;
         }
-        if presses == 1 {
-            self.hover_toggle_ticks = Some(self.jump_windup_ticks);
-        } else if !matches!(self.phase, GroundActionProgress::JumpWindup(_)) {
-            // The ordinary jump's windup must not use up the second-press window
-            // before the character can leave the ground.
-            self.hover_toggle_ticks = self.hover_toggle_ticks.and_then(tick_down);
-        }
-        false
+        self.phase = GroundActionProgress::Idle;
+        true
     }
 
     /// Advances the ground action for this step. The solver must still commit

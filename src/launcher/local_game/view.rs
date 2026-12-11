@@ -238,7 +238,8 @@ pub(super) fn project_intent(
     ) = character.into_inner();
     let dash_requested = std::mem::take(&mut intent.dash_pending);
     let jump = JumpInput {
-        presses: std::mem::take(&mut intent.jump.presses),
+        pressed: std::mem::take(&mut intent.jump.pressed),
+        double_pressed: std::mem::take(&mut intent.jump.double_pressed),
         held: intent.jump.held,
     };
     ground_actions.jump = JumpInput::default();

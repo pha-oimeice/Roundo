@@ -154,13 +154,12 @@ pub(super) fn solve_creatures(
         let mut hovering = was_hovering;
         let mut jump_pressed = false;
         if let Some(actions) = &mut ground_actions {
-            let presses = std::mem::take(&mut actions.jump.presses);
-            jump_pressed = presses != 0;
+            jump_pressed = std::mem::take(&mut actions.jump.pressed);
             let airborne = matches!(
                 *state,
                 LocomotionState::Floating | LocomotionState::Hovering
             );
-            if actions.advance_hover(presses, airborne && has_jump_ability) {
+            if actions.take_hover_toggle(airborne && has_jump_ability) {
                 hovering = !was_hovering;
             }
         }

@@ -1,6 +1,10 @@
 //! Shared World-local game values.
 
 use roundo_proc_macro::identifier;
+use std::time::Duration;
+
+/// Maximum elapsed time between the two presses of an in-game double-click.
+pub const GAME_DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 
 identifier!(ControllerId);
 identifier!(LocalCoordinateId);

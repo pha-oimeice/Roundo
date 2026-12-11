@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use bevy::{picking::pointer::PointerButton, prelude::*};
 use bevy_enhanced_input::prelude::*;
+use roundo_contracts::GAME_DOUBLE_CLICK_INTERVAL;
 use roundo_creature::JumpInput;
 use roundo_infrastructure::user_config::{ClientInputKey, ClientSettingsConfig};
 use roundo_marionette::{
@@ -285,6 +286,27 @@ pub(super) struct CrouchInput;
 #[action_output(Vec2)]
 pub(super) struct LookInput;
 
+/// Tracks one logical input and consumes each completed pair.
+#[derive(Default)]
+pub(super) struct DoubleClick {
+    first_press: Option<Duration>,
+}
+
+impl DoubleClick {
+    pub(super) fn press(&mut self, now: Duration) -> bool {
+        if let Some(first) = self.first_press.take()
+            && now
+                .checked_sub(first)
+                .expect("presses use a monotonic clock")
+                <= GAME_DOUBLE_CLICK_INTERVAL
+        {
+            return true;
+        }
+        self.first_press = Some(now);
+        false
+    }
+}
+
 #[derive(Component, Default)]
 pub(super) struct LocalIntent {
     pub(super) movement: Vec3,
@@ -292,11 +314,13 @@ pub(super) struct LocalIntent {
     pub(super) dash_pending: bool,
     pub(super) crouch_held: bool,
     pub(super) jump: JumpInput,
+    jump_double_click: DoubleClick,
     capturing: bool,
 }
 
 pub(super) fn sample_actions(
     control: Res<LocalControl>,
+    time: Res<Time<Real>>,
     character: Option<
         Single<(Option<&Actions<LocalCharacter>>, &mut LocalIntent), With<LocalCharacter>>,
     >,
@@ -347,9 +371,10 @@ pub(super) fn sample_actions(
         }
     }
     intent.movement = movement;
-    // Distinct press edges can arrive before the same fixed step.
     if jump && !intent.jump.held {
-        intent.jump.presses = intent.jump.presses.saturating_add(1);
+        let double_pressed = intent.jump_double_click.press(time.elapsed());
+        intent.jump.pressed = true;
+        intent.jump.double_pressed |= double_pressed;
     }
     intent.jump.held = jump;
     intent.capturing = true;
