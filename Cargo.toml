@@ -19,6 +19,8 @@ roundo_marionette.workspace = true
 roundo_player.workspace = true
 roundo_rendering.workspace = true
 roundo_space.workspace = true
+serde.workspace = true
+toml.workspace = true
 uuid.workspace = true
 
 [features]

@@ -43,6 +43,7 @@ use super::{
 
 mod action_debug;
 mod animation;
+mod detached_camera;
 mod item_space_view;
 mod model;
 pub(super) mod player_inventory;
@@ -52,6 +53,8 @@ use animation::{
     CharacterAnimationMotion, apply_character_look, on_dash, on_dash_end, play_character_motion,
     sample_character_motion,
 };
+use detached_camera::DetachedCameraPlugin;
+pub(super) use detached_camera::attach_detached_camera;
 use item_space_view::ItemSpaceViewPlugin;
 pub(super) use item_space_view::{FactoryManagerMode, enter_item_space, exit_item_space};
 pub(super) use model::AvatarModelSelection;
@@ -69,6 +72,7 @@ pub(super) enum LocalScreen {
     #[default]
     Launcher,
     Game,
+    Editor,
 }
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +161,7 @@ impl Plugin for LocalGamePlugin {
                 LocalCoordinateServerPlugin::without_startup_coordinates(),
                 WorldInteractionPlugin::new(WorldInteractionRuntimeBudgets::new(edits, physics)),
                 EnhancedInputPlugin,
+                DetachedCameraPlugin,
                 ItemSpaceViewPlugin,
             ))
             .add_input_context::<LocalCharacter>()
@@ -170,9 +175,10 @@ impl Plugin for LocalGamePlugin {
             )
             .add_systems(
                 PreUpdate,
-                sync_configured_bindings
-                    .after(InputSystems)
-                    .before(EnhancedInputSystems::Update),
+                (
+                    sync_configured_bindings.after(InputSystems).before(EnhancedInputSystems::Update),
+                    sync_capture,
+                ),
             )
             .add_systems(
                 PreUpdate,
@@ -180,7 +186,6 @@ impl Plugin for LocalGamePlugin {
                     sync_character_context
                         .after(InputSystems)
                         .before(EnhancedInputSystems::Update),
-                    sync_capture,
                     sample_actions
                         .after(EnhancedInputSystems::Apply)
                         .after(sync_capture),
@@ -562,10 +567,13 @@ fn sync_character_context(
 
 pub(super) fn sync_capture(
     cursor: Single<(&mut CursorOptions, &Window), With<PrimaryWindow>>,
+    screen: Res<State<LocalScreen>>,
     control: Res<LocalControl>,
     character: Query<(), With<LocalCharacter>>,
 ) {
-    if !character.is_empty() {
+    if *screen.get() == LocalScreen::Editor
+        || (*screen.get() == LocalScreen::Game && !character.is_empty())
+    {
         let (mut cursor, window) = cursor.into_inner();
         let captured = window.focused
             && matches!(
@@ -576,7 +584,7 @@ pub(super) fn sync_capture(
     }
 }
 
-fn set_cursor(cursor: &mut Mut<CursorOptions>, captured: bool) {
+pub(super) fn set_cursor(cursor: &mut Mut<CursorOptions>, captured: bool) {
     let mode = if captured {
         CursorGrabMode::Locked
     } else {

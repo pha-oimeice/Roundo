@@ -141,6 +141,8 @@ fn sync_shortcut_gates(
     let game_shortcuts = *screen.get() == LocalScreen::Game
         && *control != LocalControl::Loading
         && controls.capture.is_none();
+    let editor_tools_shortcut = *screen.get() == LocalScreen::Editor
+        && matches!(*control, LocalControl::Playing | LocalControl::GameMenu { .. });
     let primary_on_ui = *control != LocalControl::Playing
         && hover
             .0
@@ -148,8 +150,10 @@ fn sync_shortcut_gates(
             .is_some_and(|hits| hits.keys().any(|&target| ui.contains(target)));
     for (binding, action, mut gate) in &mut gates {
         let shortcut = shortcuts.get(action.0).expect("shortcut binding owner");
+        let configured_shortcut_active = game_shortcuts
+            || (editor_tools_shortcut && matches!(shortcut, Shortcut::GameMenu));
         let blocked = !window.focused
-            || (shortcut.configurable_function().is_some() && !game_shortcuts)
+            || (shortcut.configurable_function().is_some() && !configured_shortcut_active)
             || (factory.is_some()
                 && matches!(shortcut, Shortcut::DebugOverlay | Shortcut::CycleView))
             || (matches!(shortcut, Shortcut::CycleView) && *control != LocalControl::Playing)
@@ -231,9 +235,28 @@ fn route_shortcuts(
             Shortcut::CycleView => cycle_view = true,
         }
     }
-    if *screen.get() == LocalScreen::Launcher {
-        back.0 = escape || secondary;
-        return;
+    match *screen.get() {
+        LocalScreen::Launcher => {
+            back.0 = escape || secondary;
+            return;
+        }
+        LocalScreen::Editor => {
+            if *control == LocalControl::PauseMenu {
+                if escape {
+                    *control = LocalControl::Playing;
+                }
+            } else if escape || !window.focused {
+                *control = LocalControl::PauseMenu;
+            } else if game_menu {
+                *control = if control.game_menu_open() {
+                    LocalControl::Playing
+                } else {
+                    LocalControl::GameMenu { inventory_open: false }
+                };
+            }
+            return;
+        }
+        LocalScreen::Game => {}
     }
     if *control == LocalControl::Loading {
         return;

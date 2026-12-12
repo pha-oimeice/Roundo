@@ -46,6 +46,7 @@ mod category;
 mod controls;
 mod cursor_motion;
 mod cursor_trail;
+mod dev_panel;
 mod directory;
 mod factory_menu;
 mod form;
@@ -65,6 +66,7 @@ mod pause_menu;
 mod profiles;
 mod remote_servers;
 mod search;
+mod structure_editor;
 
 pub(crate) struct LauncherUiPlugin;
 
@@ -94,15 +96,25 @@ impl Plugin for LauncherUiPlugin {
             remote_servers::RemoteDirectoryPlugin,
         ))
         .add_plugins((
+            dev_panel::DevPanelPlugin,
             factory_menu::FactoryMenuPlugin,
             inventory::InventoryUiPlugin,
+            structure_editor::StructureEditorPlugin,
         ))
+        .init_resource::<LauncherMenu>()
         .init_resource::<directory::DirectoryFeedback>()
         .insert_resource(UiTheme(create_dark_theme()))
         .add_observer(highlight::preserve_button_cursor)
         .add_systems(PostStartup, spawn_launcher_main_menu)
         .add_systems(OnExit(LocalScreen::Game), close_option_window)
+        .add_systems(OnExit(LocalScreen::Launcher), reset_launcher_menu)
         .add_systems(Update, directory::sync_directory_feedback)
+        .add_systems(
+            Update,
+            sync_launcher_panels
+                .after(back_from_launcher_panel)
+                .run_if(in_state(LocalScreen::Launcher)),
+        )
         .configure_sets(PostUpdate, InputFocusSystems::FocusChangeEvents.after(EditableTextSystems))
         .add_systems(
             PostUpdate,
@@ -118,6 +130,7 @@ impl Plugin for LauncherUiPlugin {
 #[derive(Clone, Copy, Component, Eq, PartialEq)]
 enum LauncherPane {
     Start,
+    Options,
     Profile,
 }
 
@@ -125,16 +138,13 @@ enum LauncherPane {
 struct LauncherPaneButton(LauncherPane);
 
 #[derive(Clone, Component, Default)]
+struct LauncherNavigationSidebar;
+
+#[derive(Clone, Component, Default)]
 struct LauncherNavigationButton;
 
 #[derive(Clone, Component, Default)]
-struct LauncherOptionButton;
-
-#[derive(Clone, Component, Default)]
 struct OptionWindow;
-
-#[derive(Clone, Component, Default)]
-struct OptionLauncherSpacer;
 
 #[derive(Component, FromTemplate)]
 struct LauncherTabBody(Entity);
@@ -147,6 +157,15 @@ struct LauncherRoot;
 
 #[derive(Component, FromTemplate)]
 struct QuitDialog(Entity);
+
+#[derive(Resource, Clone, Copy, Default, PartialEq, Eq)]
+enum LauncherMenu {
+    #[default]
+    S0,
+    Right(LauncherPane),
+    Quit { previous: Option<LauncherPane> },
+    DevStructures,
+}
 
 const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
 const SIDEBAR: Color = Color::srgb_u8(24, 32, 43);
@@ -202,7 +221,9 @@ fn spawn_launcher_main_menu(world: &mut World) {
                     @launcher_directory_panel_scene(LauncherPane::Profile, profiles)
                 ]
                 --
-                @launcher_navigation_sidebar_scene(font, emoji_font)
+                @launcher_navigation_sidebar_scene(font.clone(), emoji_font.clone())
+                --
+                @dev_panel::scene(font, emoji_font)
             ]
         })
         .expect("spawn launcher scene");
@@ -234,14 +255,17 @@ fn floating_menu_panel_scene(left_gap_percent: f32) -> impl Scene {
     }
 }
 
-fn launcher_directory_panel_scene(pane: LauncherPane, content: impl Scene) -> impl Scene {
+fn launcher_directory_card_scene(content: impl Scene) -> impl Scene {
     bsn! {
         @floating_menu_panel_scene(DIRECTORY_LEFT_GAP_PERCENT)
-        pane
         Node { display: Display::None }
         Visibility::Hidden
         Children [ @{content} ]
     }
+}
+
+fn launcher_directory_panel_scene(pane: LauncherPane, content: impl Scene) -> impl Scene {
+    bsn! { @launcher_directory_card_scene(content) pane }
 }
 
 fn launcher_label_with_font(font: Handle<Font>, text: impl Into<String>, size: f32) -> impl Scene {
@@ -405,12 +429,11 @@ fn option_window_scene(
     emoji: &Handle<Font>,
 ) -> impl Scene + use<> {
     let tabs = option_tabs_scene(settings, font, emoji);
-    let font = font.clone();
     bsn! {
         OptionWindow
         GlobalZIndex(1)
         Node {
-            position_type: PositionType::Absolute, display: Display::None, column_gap: LAUNCHER_PANEL_GAP,
+            position_type: PositionType::Absolute, display: Display::None,
             left: px(0), right: px(0), top: px(0), bottom: px(0),
         }
         Visibility::Hidden
@@ -422,11 +445,6 @@ fn option_window_scene(
                 @floating_menu_panel_scene(15.0)
                 Children [ @{tabs} ]
             ]
-            --
-            @launcher_sidebar_scene(font, bsn_list! {}, bsn_list! {})
-            OptionLauncherSpacer
-            Visibility::Hidden
-            Pickable::IGNORE
         ]
     }
 }
@@ -613,6 +631,7 @@ fn launcher_sidebar_scene(
 
 fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font>) -> impl Scene {
     let start_button = LauncherPaneButton(LauncherPane::Start);
+    let option_button = LauncherPaneButton(LauncherPane::Options);
     let profile_button = LauncherPaneButton(LauncherPane::Profile);
     let toolbar = bsn_list! {
         Node {
@@ -633,8 +652,8 @@ fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font
                 on(show_launcher_panel)
                 --
                 @launcher_navigation_button_scene(emoji_font.clone(), OPTION_TITLE, menu_icons::OPTION)
-                LauncherOptionButton
-                on(open_option_window)
+                option_button
+                on(show_launcher_panel)
                 --
                 @launcher_navigation_button_scene(emoji_font.clone(), "Profile", menu_icons::PROFILE)
                 profile_button
@@ -648,6 +667,7 @@ fn launcher_navigation_sidebar_scene(font: Handle<Font>, emoji_font: Handle<Font
     let subtitle = bsn_list! { @launcher_profile_name_scene(font.clone()) };
     bsn! {
         @launcher_sidebar_scene(font, subtitle, toolbar)
+        LauncherNavigationSidebar
         BackgroundColor(SIDEBAR)
     }
 }
@@ -734,14 +754,24 @@ fn menu_emoji_scene(font: Handle<Font>, emoji: &'static str, size: f32) -> impl 
 
 fn open_quit_confirmation(
     event: On<Activate>,
+    screen: Res<State<LocalScreen>>,
+    mut menu: ResMut<LauncherMenu>,
     mut commands: Commands,
     root: Single<Entity, With<LauncherRoot>>,
-    dialogs: Query<(), With<QuitDialog>>,
     font: Res<LauncherFont>,
 ) {
-    if dialogs.is_empty() {
-        commands.spawn_scene(quit_confirmation_dialog_scene(*root, event.entity, font.0.clone()));
+    if *screen.get() != LocalScreen::Launcher {
+        return;
     }
+    let previous = match *menu {
+        LauncherMenu::S0 => None,
+        LauncherMenu::Right(pane) => Some(pane),
+        _ => return,
+    };
+    *menu = LauncherMenu::Quit { previous };
+    commands
+        .spawn_scene(quit_confirmation_dialog_scene(*root, event.entity, font.0.clone()))
+        .insert(DespawnOnExit(LocalScreen::Launcher));
 }
 
 fn quit_confirmation_dialog_scene(
@@ -778,10 +808,8 @@ fn quit_confirmation_dialog_scene(
 
 fn back_from_launcher_panel(
     back: Res<menu_navigation::MenuBack>,
+    mut menu: ResMut<LauncherMenu>,
     dialog: Option<Single<Entity, With<QuitDialog>>>,
-    option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
-    mut panes: Query<(&LauncherPane, &mut Node, &mut Visibility), Without<OptionWindow>>,
-    option_button: Single<Entity, With<LauncherOptionButton>>,
     pane_buttons: Query<(Entity, &LauncherPaneButton)>,
     mut focus: ResMut<InputFocus>,
     mut commands: Commands,
@@ -789,19 +817,22 @@ fn back_from_launcher_panel(
     if !back.0 {
         return;
     }
-    if let Some(dialog) = dialog {
-        commands.trigger(RequestClose { source: *dialog });
-    } else if option.0.display != Display::None {
-        close_option_window(option);
-        focus.set(*option_button, FocusCause::Auto);
-    } else if let Some((&pane, mut node, mut visibility)) =
-        panes.iter_mut().find(|(_, node, _)| node.display != Display::None)
-    {
-        show_node(&mut node, &mut visibility, false);
-        let (opener, _) = pane_buttons.iter().find(|(_, button)| button.0 == pane)
-            .expect("launcher panel opener");
-        focus.set(opener, FocusCause::Auto);
+    match *menu {
+        LauncherMenu::S0 => return,
+        LauncherMenu::Quit { .. } => {
+            if let Some(dialog) = dialog {
+                commands.trigger(RequestClose { source: *dialog });
+            }
+            return;
+        }
+        LauncherMenu::Right(pane) => {
+            let (opener, _) = pane_buttons.iter().find(|(_, button)| button.0 == pane)
+                .expect("launcher panel opener");
+            focus.set(opener, FocusCause::Auto);
+        }
+        LauncherMenu::DevStructures => {}
     }
+    *menu = LauncherMenu::S0;
 }
 
 fn request_quit_dialog_close_on_cancel(event: On<Activate>, mut commands: Commands) {
@@ -815,11 +846,14 @@ fn dismiss_quit_dialog_and_restore_button_focus(
     mut commands: Commands,
     mut focus: ResMut<InputFocus>,
     mut back: ResMut<menu_navigation::MenuBack>,
+    mut menu: ResMut<LauncherMenu>,
     dialog: Single<(Entity, &QuitDialog)>,
 ) {
     event.propagate(false);
+    let LauncherMenu::Quit { previous } = *menu else { return };
     // A dialog close must not also back out of the underlying panel.
     back.0 = false;
+    *menu = previous.map_or(LauncherMenu::S0, LauncherMenu::Right);
     let (dialog, opener) = *dialog;
     commands.entity(dialog).try_despawn();
     focus.set(opener.0, FocusCause::Auto);
@@ -834,57 +868,89 @@ fn open_option_window(
     screen: Res<State<LocalScreen>>,
     control: Res<LocalControl>,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
-    mut panes: Query<(&mut Node, &mut Visibility), (With<LauncherPane>, Without<OptionWindow>)>,
-    manual: Option<
-        Single<
-            (&mut Node, &mut Visibility),
-            (
-                With<pause_menu::ManualPage>,
-                Without<OptionWindow>,
-                Without<LauncherPane>,
-                Without<OptionLauncherSpacer>,
-            ),
-        >,
-    >,
-    mut spacer: Single<
-        &mut Node,
-        (With<OptionLauncherSpacer>, Without<OptionWindow>, Without<LauncherPane>),
+    manual: Single<
+        (&mut Node, &mut Visibility),
+        (With<pause_menu::ManualPage>, Without<OptionWindow>),
     >,
 ) {
     let (mut node, mut visibility) = option.into_inner();
-    if node.display != Display::None {
+    if *screen.get() != LocalScreen::Game
+        || *control != LocalControl::PauseMenu
+        || node.display != Display::None
+    {
         return;
     }
-    match screen.get() {
-        LocalScreen::Launcher => {
-            for (mut node, mut visibility) in &mut panes {
-                show_node(&mut node, &mut visibility, false);
-            }
-            spacer.display = Display::Flex;
-            node.right = px(0);
-        }
-        LocalScreen::Game if *control == LocalControl::PauseMenu => {
-            let (mut manual, mut visibility) = manual.expect("in-game Manual page").into_inner();
-            show_node(&mut manual, &mut visibility, false);
-            spacer.display = Display::None;
-            node.right = px(menu_rail::WIDTH_PX);
-        }
-        LocalScreen::Game => return,
-    }
+    let (mut manual, mut manual_visibility) = manual.into_inner();
+    show_node(&mut manual, &mut manual_visibility, false);
+    node.right = px(menu_rail::WIDTH_PX);
     show_node(&mut node, &mut visibility, true);
 }
 
 fn show_launcher_panel(
     event: On<Activate>,
+    screen: Res<State<LocalScreen>>,
+    mut menu: ResMut<LauncherMenu>,
     buttons: Query<&LauncherPaneButton>,
+) {
+    if *screen.get() == LocalScreen::Launcher && matches!(*menu, LauncherMenu::S0 | LauncherMenu::Right(_)) {
+        let selected = buttons.get(event.entity).expect("launcher panel button").0;
+        *menu = LauncherMenu::Right(selected);
+    }
+}
+
+fn sync_launcher_panels(
+    menu: Res<LauncherMenu>,
+    navigation: Single<
+        (Entity, &mut Node, &mut Visibility, &ComputedNode),
+        (
+            With<LauncherNavigationSidebar>,
+            Without<OptionWindow>,
+            Without<LauncherPane>,
+        ),
+    >,
     option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
     mut panes: Query<(&LauncherPane, &mut Node, &mut Visibility), Without<OptionWindow>>,
+    parents: Query<&ChildOf>,
+    mut focus: ResMut<InputFocus>,
 ) {
-    let selected = buttons.get(event.entity).expect("launcher panel button").0;
-    close_option_window(option);
-    for (&pane, mut node, mut visibility) in &mut panes {
-        show_node(&mut node, &mut visibility, pane == selected);
+    let (navigation, mut node, mut visibility, layout) = navigation.into_inner();
+    let show_navigation = *menu != LauncherMenu::DevStructures;
+    let selected = match *menu {
+        LauncherMenu::Right(pane) => Some(pane),
+        LauncherMenu::Quit { previous } => previous,
+        _ => None,
+    };
+    if !show_navigation
+        && node.display != Display::None
+        && focus.get().is_some_and(|entity| {
+            entity == navigation
+                || parents.iter_ancestors(entity).any(|parent| parent == navigation)
+        })
+    {
+        focus.clear();
     }
+    show_node(&mut node, &mut visibility, show_navigation);
+    let (mut option_node, mut option_visibility) = option.into_inner();
+    let show_options = selected == Some(LauncherPane::Options);
+    if show_options {
+        // The shared Option window is an overlay; leave the live launcher sidebar unobstructed.
+        let right = px(layout.size().x * layout.inverse_scale_factor());
+        if option_node.right != right {
+            option_node.right = right;
+        }
+    }
+    show_node(&mut option_node, &mut option_visibility, show_options);
+    for (&pane, mut node, mut visibility) in &mut panes {
+        show_node(&mut node, &mut visibility, selected == Some(pane));
+    }
+}
+
+fn reset_launcher_menu(
+    mut menu: ResMut<LauncherMenu>,
+    option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>,
+) {
+    *menu = LauncherMenu::S0;
+    close_option_window(option);
 }
 
 fn close_option_window(mut option: Single<(&mut Node, &mut Visibility), With<OptionWindow>>) {

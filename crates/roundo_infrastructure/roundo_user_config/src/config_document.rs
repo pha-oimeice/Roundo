@@ -1,10 +1,8 @@
 //! Lossless configuration edits. Status comments are output, never reader policy.
 
+use roundo_toolbox::fs::replace_text_file;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
-};
+use std::{io::ErrorKind, path::PathBuf};
 use toml::Value as Data;
 use toml_edit::{Decor, DocumentMut, Item, TableLike, Value};
 
@@ -180,7 +178,7 @@ impl ConfigDocument {
                 self.path.display()
             )
         })?;
-        replace_file(&self.path, self.source.as_deref(), &content)
+        replace_text_file(&self.path, self.source.as_deref(), &content)
             .map_err(|error| format!("cannot save configuration {}: {error}", self.path.display()))
     }
 }
@@ -443,34 +441,4 @@ fn replace_sequence(item: &mut Item, entries: Vec<Item>) -> Result<(), String> {
         return Err("expected a configuration array".into());
     }
     Ok(())
-}
-
-fn replace_file(path: &Path, expected: Option<&str>, content: &str) -> std::io::Result<()> {
-    let staging = path.with_extension("toml.pending");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)?;
-    let result = (|| {
-        // All program writers take the same exclusive staging slot. A document
-        // read before another writer committed must not overwrite newer values.
-        let current = match std::fs::read_to_string(path) {
-            Ok(content) => Some(content),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        if current.as_deref() != expected {
-            return Err(std::io::Error::other(
-                "configuration changed while being read; reload before saving",
-            ));
-        }
-        file.write_all(content.as_bytes())?;
-        file.sync_all()
-    })();
-    drop(file); // Windows requires closed handles before rename or removal.
-    let result = result.and_then(|()| std::fs::rename(&staging, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staging);
-    }
-    result
 }

@@ -18,6 +18,7 @@ pub(super) enum DirectoryKind {
     Local,
     Remote,
     Profile,
+    Structures,
 }
 
 #[derive(Resource, Default)]

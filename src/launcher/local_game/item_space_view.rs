@@ -2,23 +2,15 @@ use bevy::{
     camera::{ClearColorConfig, visibility::RenderLayers},
     ecs::system::SystemState,
     gizmos::{GizmoAsset, retained::Gizmo},
-    input::InputSystems,
     prelude::*,
     ui::IsDefaultUiCamera,
-    window::PrimaryWindow,
 };
-use bevy_enhanced_input::prelude::*;
 use roundo_inventory::ItemId;
 use roundo_items::ItemInstanceId;
-use roundo_marionette::{
-    ClientFunctionFrame, ClientMarionetteInputSettings, ClientPlayerController,
-    MarionetteClientPlugin, MarionetteClientSet,
-};
+use roundo_marionette::ClientPlayerController;
 
-use super::{LocalControl, LocalScreen, LocalView, player_inventory::LocalInventory};
-use crate::launcher::{
-    config_store::ClientConfigStore,
-    local_input::{DigitalInput, Function, LookInput},
+use super::{
+    LocalControl, LocalScreen, LocalView, attach_detached_camera, player_inventory::LocalInventory,
 };
 
 const ITEM_SPACE_LAYER: usize = 1;
@@ -27,22 +19,7 @@ pub(super) struct ItemSpaceViewPlugin;
 
 impl Plugin for ItemSpaceViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MarionetteClientPlugin)
-            .add_input_context::<SpaceCamera>()
-            .add_systems(
-                PreUpdate,
-                sync_space_context
-                    .after(InputSystems)
-                    .before(EnhancedInputSystems::Update)
-                    .run_if(in_state(LocalScreen::Game)),
-            )
-            .add_systems(
-                Update,
-                drive_visit
-                    .before(MarionetteClientSet::Input)
-                    .run_if(in_state(LocalScreen::Game)),
-            )
-            .add_systems(OnExit(LocalScreen::Game), clear_factory_manager);
+        app.add_systems(OnExit(LocalScreen::Game), clear_factory_manager);
     }
 }
 
@@ -83,9 +60,6 @@ impl FactoryManagerMode {
             .chain(std::iter::once((SpaceExit { from, keep: 0 }, None)))
     }
 }
-
-#[derive(Component)]
-struct SpaceCamera;
 
 pub(in crate::launcher) fn enter_item_space(
     world: &mut World,
@@ -135,8 +109,6 @@ pub(in crate::launcher) fn enter_item_space(
     let camera = world
         .spawn((
             Name::new("Item Space Camera"),
-            SpaceCamera,
-            ContextActivity::<SpaceCamera>::INACTIVE,
             ChildOf(grid),
             IsDefaultUiCamera,
             layer,
@@ -148,26 +120,7 @@ pub(in crate::launcher) fn enter_item_space(
             Transform::IDENTITY.looking_at(center, Vec3::Y),
         ))
         .id();
-    let mut commands = world.commands();
-    for function in [
-        Function::Left,
-        Function::Right,
-        Function::Forward,
-        Function::Backward,
-        Function::DetachedUp,
-        Function::DetachedDown,
-    ] {
-        commands.spawn((
-            function,
-            Action::<DigitalInput>::new(),
-            ActionOf::<SpaceCamera>::new(camera),
-        ));
-    }
-    commands.spawn((
-        Function::Look,
-        Action::<LookInput>::new(),
-        ActionOf::<SpaceCamera>::new(camera),
-    ));
+    attach_detached_camera(&mut world.commands(), camera);
     set_view_active(world, previous, false);
     if let Some(grid) = previous_grid {
         // Retained gizmos filter by render layer, not inherited visibility.
@@ -303,69 +256,6 @@ fn boundary_grid(edges: [i64; 3]) -> GizmoAsset {
         }
     }
     grid
-}
-
-fn sync_space_context(
-    mut commands: Commands,
-    control: Res<LocalControl>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    controller: Res<ClientPlayerController>,
-    cameras: Query<(Entity, &ContextActivity<SpaceCamera>)>,
-) {
-    for (camera, activity) in &cameras {
-        let active = *control == LocalControl::FactoryManager
-            && window.focused
-            && controller.is_bound_to(camera);
-        if **activity != active {
-            commands
-                .entity(camera)
-                .insert(ContextActivity::<SpaceCamera>::new(active));
-        }
-    }
-}
-
-fn drive_visit(
-    control: Res<LocalControl>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    camera_actions: Query<(&Actions<SpaceCamera>, &ContextActivity<SpaceCamera>)>,
-    digital: Query<(&Function, &Action<DigitalInput>)>,
-    look: Query<&Action<LookInput>>,
-    config: Res<ClientConfigStore>,
-    mut tune: ResMut<ClientMarionetteInputSettings>,
-    mut controller: ResMut<ClientPlayerController>,
-    mut frames: MessageWriter<ClientFunctionFrame>,
-    mut capturing: Local<Option<Entity>>,
-) {
-    let active = controller.camera().and_then(|camera| {
-        let (actions, context) = camera_actions.get(camera).ok()?;
-        (**context && *control == LocalControl::FactoryManager && window.focused)
-            .then_some((camera, actions))
-    });
-    controller.set_input_enabled(active.is_some());
-    let Some((camera, actions)) = active else {
-        *capturing = None;
-        return;
-    };
-    tune.camera_move_speed = config.settings().camera.move_speed;
-    tune.mouse_sensitivity = config.settings().controls.mouse_sensitivity;
-    let mut frame = ClientFunctionFrame::default();
-    for (function, action) in digital.iter_many(actions).matched() {
-        if **action {
-            frame.held.insert(function.name().to_owned());
-        }
-    }
-    if *capturing == Some(camera) {
-        let motion = look
-            .iter_many(actions)
-            .matched()
-            .map(|action| **action)
-            .sum();
-        frame
-            .motion
-            .insert(Function::Look.name().to_owned(), motion);
-    }
-    *capturing = Some(camera);
-    frames.write(frame);
 }
 
 fn clear_factory_manager(mut commands: Commands, mut controller: ResMut<ClientPlayerController>) {

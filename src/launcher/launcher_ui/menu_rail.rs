@@ -9,7 +9,6 @@ use bevy::{
     ui::OverrideClip,
 };
 
-use super::super::local_game::LocalScreen;
 use super::{
     BACKGROUND, DIVIDER, SIDEBAR, content_header_divider_scene, launcher_label_with_font,
     primary_pointer_target_scene,
@@ -22,10 +21,7 @@ pub(super) struct MenuRailPlugin;
 
 impl Plugin for MenuRailPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Update,
-            update_button_hover.run_if(in_state(LocalScreen::Game)),
-        );
+        app.add_systems(Update, update_button_hover);
     }
 }
 

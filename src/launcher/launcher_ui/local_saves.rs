@@ -3,7 +3,7 @@ use super::super::local_game::{
     start_local_player,
 };
 use super::{
-    LauncherFont, LauncherRoot, SIDEBAR,
+    LauncherFont, LauncherMenu, LauncherPane, LauncherRoot, SIDEBAR,
     directory::{
         DirectoryFeedback, DirectoryIndicator, DirectoryKind, directory_detail_button_scene,
         directory_row_action_scene, directory_row_details_scene, directory_row_scene,
@@ -548,13 +548,14 @@ fn load_save(
     actions: Query<(&SaveRowAction, Has<LoadAsRoot>, &InheritedVisibility)>,
     saves: Query<&LocalSave>,
     profile: SelectedProfileIdentity,
+    menu: Res<LauncherMenu>,
     session: Res<LocalSession>,
     mut feedback: ResMut<DirectoryFeedback>,
     mut commands: Commands,
 ) {
     let (action, as_root, visible) = actions.get(event.entity).expect("load save button");
     let row = action.0;
-    if !visible.get() || session.0.is_some() {
+    if !visible.get() || *menu != LauncherMenu::Right(LauncherPane::Start) || session.0.is_some() {
         return;
     }
     let Ok(save) = saves.get(row) else { return };
@@ -575,7 +576,10 @@ fn load_save(
         );
     };
     commands.queue(move |world: &mut World| {
-        if world.resource::<LocalSession>().0.is_some() {
+        if *world.resource::<LauncherMenu>() != LauncherMenu::Right(LauncherPane::Start)
+            || world.resource::<LocalSession>().0.is_some()
+            || !matches!(*world.resource::<NextState<LocalScreen>>(), NextState::Unchanged)
+        {
             return;
         }
         let Some(save) = world.get::<LocalSave>(row) else {

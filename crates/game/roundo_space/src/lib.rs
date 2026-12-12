@@ -24,7 +24,7 @@ pub struct Space {
     entity: Entity,
     // Distinguishes this installation even if World::clear_entities restarts
     // Bevy's entity allocator and the same raw entity ID is allocated again.
-    installation: Arc<[i64]>,
+    installation: SpaceBounds,
 }
 
 /// A view of the same space as a single atom of the specified dimension count.
@@ -117,12 +117,22 @@ pub enum SpaceError {
     NotInSpace(Entity),
 }
 
-#[derive(Component)]
-#[component(immutable, clone_behavior = Ignore)]
-struct Bounds(Arc<[i64]>);
+/// The finite grid's bounds, usable without creating any ECS entities.
+#[derive(Clone, Debug)]
+pub struct SpaceBounds(Arc<[i64]>);
 
-impl Bounds {
-    fn validate(&self, position: &[i64]) -> Result<(), SpaceError> {
+impl SpaceBounds {
+    pub fn new(dimensions: usize, edge_length: i64) -> Result<Self, SpaceError> {
+        if dimensions == 0 {
+            return Err(SpaceError::NoAxes);
+        }
+        if edge_length <= 0 {
+            return Err(SpaceError::InvalidEdgeLength(edge_length));
+        }
+        Ok(Self(std::iter::repeat_n(edge_length, dimensions).collect()))
+    }
+
+    pub fn validate(&self, position: &[i64]) -> Result<(), SpaceError> {
         if position.len() != self.0.len() {
             return Err(SpaceError::WrongDimension {
                 expected: self.0.len(),
@@ -141,6 +151,16 @@ impl Bounds {
         Ok(())
     }
 }
+
+impl AsRef<[i64]> for SpaceBounds {
+    fn as_ref(&self) -> &[i64] {
+        &self.0
+    }
+}
+
+#[derive(Component)]
+#[component(immutable, clone_behavior = Ignore)]
+struct Bounds(SpaceBounds);
 
 #[derive(Component)]
 #[component(immutable, clone_behavior = Ignore)]
@@ -177,14 +197,8 @@ impl Space {
         dimensions: usize,
         edge_length: i64,
     ) -> Result<Self, SpaceError> {
-        if dimensions == 0 {
-            return Err(SpaceError::NoAxes);
-        }
-        if edge_length <= 0 {
-            return Err(SpaceError::InvalidEdgeLength(edge_length));
-        }
-        let installation: Arc<[i64]> = std::iter::repeat_n(edge_length, dimensions).collect();
-        let entity = world.spawn(Bounds(Arc::clone(&installation))).id();
+        let installation = SpaceBounds::new(dimensions, edge_length)?;
+        let entity = world.spawn(Bounds(installation.clone())).id();
         Ok(Self {
             world: world.id(),
             entity,
@@ -194,7 +208,7 @@ impl Space {
 
     /// Borrows the axis lengths of a live space in its original world.
     pub fn axis_lengths<'w>(&self, world: &'w World) -> Result<&'w [i64], SpaceError> {
-        Ok(&self.bounds(world)?.0)
+        Ok(self.bounds(world)?.as_ref())
     }
 
     /// Exposes this space as one atom of the requested dimension count, which
@@ -221,7 +235,7 @@ impl Space {
     ) -> Result<(), SpaceError> {
         let bounds = self.bounds(world)?;
         bounds.validate(position)?;
-        let expected = bounds.0.len();
+        let expected = bounds.as_ref().len();
         let actual = Atom::read(world, atom)?.dimensions();
         if actual != expected {
             return Err(SpaceError::WrongAtomDimension {
@@ -337,13 +351,14 @@ impl Space {
             .map_err(|_| SpaceError::MissingSpace)
     }
 
-    fn bounds<'w>(&self, world: &'w World) -> Result<&'w Bounds, SpaceError> {
+    fn bounds<'w>(&self, world: &'w World) -> Result<&'w SpaceBounds, SpaceError> {
         if world.id() != self.world {
             return Err(SpaceError::WrongWorld);
         }
         world
             .get::<Bounds>(self.entity)
-            .filter(|bounds| Arc::ptr_eq(&bounds.0, &self.installation))
+            .map(|bounds| &bounds.0)
+            .filter(|bounds| Arc::ptr_eq(&bounds.0, &self.installation.0))
             .ok_or(SpaceError::MissingSpace)
     }
 }

@@ -19,6 +19,8 @@ mod config_store;
 mod launcher_ui;
 mod local_game;
 mod local_input;
+mod structure_library;
+mod structure_scene;
 
 fn bundled_assets_root() -> PathBuf {
     get_exe_root_path().join("assets")
@@ -61,6 +63,10 @@ impl Plugin for RoundoLauncherPlugin {
         .insert_resource(config)
         .add_systems(Startup, || info!("Roundo launcher started"))
         .add_systems(Update, config_store::sync_runtime_settings)
-        .add_plugins((local_game::LocalGamePlugin, launcher_ui::LauncherUiPlugin));
+        .add_plugins((
+            local_game::LocalGamePlugin,
+            structure_scene::StructureScenePlugin,
+            launcher_ui::LauncherUiPlugin,
+        ));
     }
 }

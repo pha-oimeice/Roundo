@@ -1,8 +1,44 @@
 //! Small synchronous filesystem helpers exposed through the legacy async API.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Writes UTF-8 using a sibling staging file. Cooperating writers share the
+/// staging slot, and a write is rejected if the destination no longer has the
+/// expected contents (`None` means it must not exist).
+pub fn replace_text_file(path: &Path, expected: Option<&str>, content: &str) -> io::Result<()> {
+    let mut staging_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?
+        .to_os_string();
+    staging_name.push(".pending");
+    let staging = path.with_file_name(staging_name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    let result = (|| {
+        let current = match fs::read_to_string(path) {
+            Ok(content) => Some(content),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        if current.as_deref() != expected {
+            return Err(io::Error::other(
+                "file changed on disk; reload before saving",
+            ));
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()
+    })();
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&staging, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
 
 #[inline(always)]
 /// Reports whether a path resolves to a regular file.
