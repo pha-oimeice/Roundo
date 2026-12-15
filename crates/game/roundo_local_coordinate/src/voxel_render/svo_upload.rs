@@ -10,7 +10,7 @@ use bevy::render::{
     renderer::{RenderDevice, RenderQueue},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::JoinHandle,
@@ -19,6 +19,7 @@ use std::{
 struct Upload {
     request: u64,
     svo: Arc<VoxelChunkSvo>,
+    model_voxels: Arc<HashSet<crate::AtomicVoxelId>>,
 }
 
 pub(super) struct ReadySvo {
@@ -97,7 +98,12 @@ impl SvoUploads {
     }
 
     /// Coalesces the latest immutable input without packing or waiting for GPU work.
-    pub(super) fn request(&self, id: ChunkId, svo: Arc<VoxelChunkSvo>) -> u64 {
+    pub(super) fn request(
+        &self,
+        id: ChunkId,
+        svo: Arc<VoxelChunkSvo>,
+        model_voxels: Arc<HashSet<crate::AtomicVoxelId>>,
+    ) -> u64 {
         let mut mailbox = self.mailbox();
         assert!(
             mailbox.latest.contains_key(&id)
@@ -110,7 +116,14 @@ impl SvoUploads {
             .expect("SVO request exhausted");
         let request = mailbox.next_request;
         mailbox.latest.insert(id, request);
-        mailbox.pending.insert(id, Upload { request, svo });
+        mailbox.pending.insert(
+            id,
+            Upload {
+                request,
+                svo,
+                model_voxels,
+            },
+        );
         if let Some(ready) = mailbox.ready.remove(&id) {
             mailbox.retired.push(ready.allocation);
         }
@@ -217,7 +230,16 @@ fn run(
                     continue;
                 }
             }
-            let packed = upload.svo.pack_with(|voxel| voxel.0);
+            // GPU surface tags, not persistent voxel IDs: air, debug PG, model.
+            let packed = upload.svo.pack_with(|voxel| {
+                if *voxel == crate::EMPTY_VOXEL_ID {
+                    0
+                } else if upload.model_voxels.contains(voxel) {
+                    2
+                } else {
+                    1
+                }
+            });
             let allocation = arena
                 .upload(device, queue, &packed.node_bytes())
                 .ok_or_else(|| "packed SVO arena budget cannot cover the loaded set".to_string())?;

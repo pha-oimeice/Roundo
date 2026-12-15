@@ -179,6 +179,8 @@ impl bevy::prelude::Plugin for WorldRenderPlugin {
 #[derive(Resource, Default)]
 struct ExtractedChunks {
     epoch: u64,
+    model_voxels: Arc<HashSet<crate::AtomicVoxelId>>,
+    source_revision: u64,
     changes: Vec<ExtractedChunkChange>,
     tracked: HashMap<LocalCoordinateId, TrackedChunks>,
 }
@@ -195,6 +197,7 @@ struct ChunkRenderVersion {
     installation: Option<crate::CoordinateIncarnation>,
     load: u64,
     content: u64,
+    source_revision: u64,
 }
 
 enum ExtractedChunkChange {

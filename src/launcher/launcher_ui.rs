@@ -67,6 +67,7 @@ mod profiles;
 mod remote_servers;
 mod search;
 mod structure_editor;
+mod voxel_manager;
 
 pub(crate) struct LauncherUiPlugin;
 
@@ -164,7 +165,7 @@ enum LauncherMenu {
     S0,
     Right(LauncherPane),
     Quit { previous: Option<LauncherPane> },
-    DevStructures,
+    Dev(dev_panel::DevPage),
 }
 
 const BACKGROUND: Color = Color::srgb_u8(16, 21, 29);
@@ -201,6 +202,7 @@ fn spawn_launcher_main_menu(world: &mut World) {
     world.insert_resource(MenuEmojiFont(emoji_font.clone()));
     let start = launcher_start_tabs_scene(&font, &emoji_font);
     let profiles = profiles::profile_list_scene(world, font.clone(), emoji_font.clone());
+    let dev = dev_panel::scene(font.clone(), emoji_font.clone(), world.resource());
     let options = option_window_scene(
         world.resource::<ClientConfigStore>().settings(),
         &font,
@@ -223,7 +225,7 @@ fn spawn_launcher_main_menu(world: &mut World) {
                 --
                 @launcher_navigation_sidebar_scene(font.clone(), emoji_font.clone())
                 --
-                @dev_panel::scene(font, emoji_font)
+                @{dev}
             ]
         })
         .expect("spawn launcher scene");
@@ -242,10 +244,10 @@ fn menu_panel_dock_scene() -> impl Scene {
     }
 }
 
-fn floating_menu_panel_scene(left_gap_percent: f32) -> impl Scene {
+fn floating_menu_panel_scene(gap_percent: f32) -> impl Scene {
     bsn! {
         Node {
-            width: percent(100.0 - left_gap_percent), min_width: px(0), min_height: px(0),
+            width: percent(100.0 - gap_percent), min_width: px(0), min_height: px(0),
             flex_direction: FlexDirection::Column,
             padding: {UiRect::all(MENU_PANEL_INSET)}, border: {UiRect::all(LAUNCHER_PANEL_GAP)},
             border_radius: {BorderRadius::all(px(8))}, overflow: {Overflow::clip()},
@@ -255,9 +257,9 @@ fn floating_menu_panel_scene(left_gap_percent: f32) -> impl Scene {
     }
 }
 
-fn launcher_directory_card_scene(content: impl Scene) -> impl Scene {
+fn launcher_directory_card_scene(gap_percent: f32, content: impl Scene) -> impl Scene {
     bsn! {
-        @floating_menu_panel_scene(DIRECTORY_LEFT_GAP_PERCENT)
+        @floating_menu_panel_scene(gap_percent)
         Node { display: Display::None }
         Visibility::Hidden
         Children [ @{content} ]
@@ -265,7 +267,7 @@ fn launcher_directory_card_scene(content: impl Scene) -> impl Scene {
 }
 
 fn launcher_directory_panel_scene(pane: LauncherPane, content: impl Scene) -> impl Scene {
-    bsn! { @launcher_directory_card_scene(content) pane }
+    bsn! { @launcher_directory_card_scene(DIRECTORY_LEFT_GAP_PERCENT, content) pane }
 }
 
 fn launcher_label_with_font(font: Handle<Font>, text: impl Into<String>, size: f32) -> impl Scene {
@@ -830,7 +832,7 @@ fn back_from_launcher_panel(
                 .expect("launcher panel opener");
             focus.set(opener, FocusCause::Auto);
         }
-        LauncherMenu::DevStructures => {}
+        LauncherMenu::Dev(_) => {}
     }
     *menu = LauncherMenu::S0;
 }
@@ -914,7 +916,7 @@ fn sync_launcher_panels(
     mut focus: ResMut<InputFocus>,
 ) {
     let (navigation, mut node, mut visibility, layout) = navigation.into_inner();
-    let show_navigation = *menu != LauncherMenu::DevStructures;
+    let show_navigation = !matches!(*menu, LauncherMenu::Dev(_));
     let selected = match *menu {
         LauncherMenu::Right(pane) => Some(pane),
         LauncherMenu::Quit { previous } => previous,

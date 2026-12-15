@@ -26,7 +26,10 @@ struct PagePool { fault: array<atomic<u32>, 4>, activity: array<atomic<u32>, 4>,
 @group(0) @binding(6) var<storage, read_write> requests: array<Request>;
 @group(0) @binding(7) var<storage, read_write> models: array<ModelState>;
 @group(0) @binding(8) var<storage, read_write> pool: PagePool;
+// Each 16-cell row has separate masks for debug (low) and model (high).
 var<workgroup> rows: array<u32, 16>;
+var<private> tile_sources: u32;
+const MODEL_FLAG: u32 = 0x40000000u;
 // A monotone surface intersects each of six box faces in at most two edge-length
 // paths. Overflow rejects the approximation rather than truncating its boundary.
 var<workgroup> edges: array<vec2<u32>, 192>;
@@ -44,16 +47,20 @@ fn occupied(descriptor: ChunkDescriptor, cell: vec3<i32>) -> bool {
         if (slot == 0xffffffffu) { return false; }
         return (boundary_rows[slot * 96u + (face ^ 1u) * 16u + u32(v)] & (1u << u32(u))) != 0u;
     }
+    return surface_tag(descriptor, cell) != 0u;
+}
+// Only called for cells within the chunk. Neighbors only expose occupancy.
+fn surface_tag(descriptor: ChunkDescriptor, cell: vec3<i32>) -> u32 {
     var node = packed_svos[descriptor.svo.x];
     for (var depth = 0u; depth < 4u; depth += 1u) {
         let bit = 3u - depth;
         let p = vec3<u32>(cell);
         let octant = ((p.x >> bit) & 1u) | (((p.y >> bit) & 1u) << 1u) | (((p.z >> bit) & 1u) << 2u);
         let flag = 1u << octant;
-        if ((node.child_mask & flag) == 0u) { return node.data != 0u; }
+        if ((node.child_mask & flag) == 0u) { return node.data; }
         node = packed_svos[descriptor.svo.x + node.first_child + countOneBits(node.child_mask & (flag - 1u))];
     }
-    return node.data != 0u;
+    return node.data;
 }
 fn face_cell(face: u32, slice: i32, u: i32, v: i32) -> vec3<i32> {
     if (face < 2u) { return vec3(slice, u, v); }
@@ -246,7 +253,12 @@ fn greedy_plane(descriptor: ChunkDescriptor, slot: u32, lod: u32, low: vec3<i32>
     for (var v = 0; v < size; v += 1) {
         var row = 0u;
         for (var u = 0; u < size; u += 1) {
-            if (visible(descriptor, face, face_cell(face, slice, low[u_axis] + u, low[v_axis] + v))) { row |= 1u << u32(u); }
+            let cell = face_cell(face, slice, low[u_axis] + u, low[v_axis] + v);
+            let tag = surface_tag(descriptor, cell);
+            if (tag != 0u && !occupied(descriptor, cell + normal(face))) {
+                tile_sources |= tag;
+                row |= 1u << (u32(u) + select(0u, 16u, tag == 2u));
+            }
         }
         rows[u32(v)] = row;
     }
@@ -254,14 +266,16 @@ fn greedy_plane(descriptor: ChunkDescriptor, slot: u32, lod: u32, low: vec3<i32>
     for (var v = 0u; v < u32(size); v += 1u) {
         var u = 0u;
         while (u < u32(size)) {
-            if ((rows[v] & (1u << u)) == 0u) { u += 1u; continue; }
+            if ((rows[v] & (0x10001u << u)) == 0u) { u += 1u; continue; }
+            let model = (rows[v] & (1u << u)) == 0u;
+            let start = u + select(0u, 16u, model);
             var width = 1u;
-            while (u + width < u32(size) && (rows[v] & (1u << (u + width))) != 0u) { width += 1u; }
-            let mask = ((1u << width) - 1u) << u;
+            while (u + width < u32(size) && (rows[v] & (1u << (start + width))) != 0u) { width += 1u; }
+            let mask = ((1u << width) - 1u) << start;
             var height = 1u;
             while (v + height < u32(size) && (rows[v + height] & mask) == mask) { height += 1u; }
             for (var j = v; j < v + height; j += 1u) { rows[j] &= ~mask; }
-            if (writing) { emit(slot, lod, request, vec4(face, u32(slice), (u32(low[u_axis]) + u) | ((u32(low[v_axis]) + v) << 8u), width | (height << 8u))); }
+            if (writing) { emit(slot, lod, request, vec4(face | select(0u, MODEL_FLAG, model), u32(slice), (u32(low[u_axis]) + u) | ((u32(low[v_axis]) + v) << 8u), width | (height << 8u))); }
             count += 1u; u += width;
         }
     }
@@ -292,17 +306,19 @@ fn mesh_request(index: u32, group: u32, writing: bool) {
     }
     let size = 1u << lod; let grid = 16u / size;
     let low = vec3<i32>(vec3(tile % grid, (tile / grid) % grid, tile / (grid * grid)) * size);
+    tile_sources = 0u;
     let exact = greedy_box(descriptor, slot, lod, low, i32(size), false, request);
     if (exact == 0u) { return; }
     var proxy = no_patch();
     // A disk fan needs at least three records. Exact tiles below that count
     // cannot benefit and need no topology/QEF work (notably superflat terrain).
-    if (exact > 3u) { proxy = make_proxy(descriptor, low, i32(size)); }
+    // A single proxy cannot represent a boundary between two surface sources.
+    if (exact > 3u && tile_sources != 3u) { proxy = make_proxy(descriptor, low, i32(size)); }
     if (proxy.count > 0u && proxy.count < exact) {
         if (writing) {
             for (var i = 0u; i < proxy.count; i += 1u) {
                 let a = pack_point(contour[i]); let b = pack_point(contour[(i + 1u) % proxy.count]);
-                emit(slot, lod, request, vec4(0x80000000u | a | (b << 15u), bitcast<u32>(proxy.center.x), bitcast<u32>(proxy.center.y), bitcast<u32>(proxy.center.z)));
+                emit(slot, lod, request, vec4(0x80000000u | select(0u, MODEL_FLAG, tile_sources == 2u) | a | (b << 15u), bitcast<u32>(proxy.center.x), bitcast<u32>(proxy.center.y), bitcast<u32>(proxy.center.z)));
             }
         } else {
             atomicAdd(&measurements[slot * 5u + lod].count, proxy.count);

@@ -7,6 +7,7 @@ struct FragmentInput {
     @location(3) @interpolate(flat) geometry_lod: u32,
     @location(4) @interpolate(flat) chunk_coordinate: vec3<i32>,
     @location(5) @interpolate(flat) material_seed: u32,
+    @location(6) @interpolate(flat) model_surface: u32,
 }
 
 fn hash_u32(value: u32) -> u32 {
@@ -154,6 +155,12 @@ fn fragment(input: FragmentInput) -> @location(0) vec4<f32> {
     // Material detail is selected from the actual fragment footprint. The
     // geometry tier carried by the vertex is intentionally not consulted.
     let material_lod = material_footprint_lod(input.local_position, input.face);
+    // Evaluate footprint derivatives before branching on a per-primitive tag.
+    if (input.model_surface != 0u) {
+        // The built-in unit cube is untextured, with hemisphere lighting only.
+        let light = 0.5 + 0.5 * input.world_normal.y;
+        return vec4(vec3(light), 1.0);
+    }
     let lower_level = u32(floor(material_lod));
     let upper_level = min(lower_level + 1u, 4u);
     let lower_color = material_level_color(

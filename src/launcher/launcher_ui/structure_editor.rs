@@ -10,7 +10,7 @@ use bevy::{
     ui::InteractionDisabled,
     ui_widgets::{Activate, ScrollArea},
 };
-use roundo_local_coordinate::LocalCoordinate;
+use roundo_local_coordinate::{AtomicVoxelRegistry, LocalCoordinate};
 
 use super::{
     BACKGROUND, LauncherFont, LauncherRoot, LocalControl, LocalScreen, MenuEmojiFont,
@@ -53,6 +53,8 @@ struct JumpInput;
 enum Action {
     Save,
     DiscardAndQuit,
+    CycleVoxel,
+    ToggleDependency,
     Step { axis: usize, direction: i64 },
     Jump,
 }
@@ -60,6 +62,9 @@ enum Action {
 #[derive(Clone, Copy, Component)]
 enum Label {
     Document,
+    Brush,
+    Dependency,
+    CellId(Cell),
     Slice,
     Notice,
 }
@@ -222,6 +227,7 @@ fn activate(
     mut next: ResMut<NextState<LocalScreen>>,
     input: Single<&EditableText, With<JumpInput>>,
     buttons: Query<&Action>,
+    registry: Res<AtomicVoxelRegistry>,
 ) {
     if !control.game_menu_open() || !matches!(*next, NextState::Unchanged) {
         return;
@@ -234,6 +240,16 @@ fn activate(
             };
         }
         Action::DiscardAndQuit => next.set(LocalScreen::Launcher),
+        Action::CycleVoxel => {
+            session.cycle_brush(&registry);
+            session.notice.clear();
+        }
+        Action::ToggleDependency => {
+            session.notice = session
+                .toggle_dependency(&registry)
+                .err()
+                .unwrap_or_default();
+        }
         Action::Step { axis, direction } => {
             if let Some(next) = step(&session, axis, direction) {
                 session.origin[axis] = next;
@@ -265,6 +281,7 @@ fn toggle_cell(
 
 fn sync_tools(
     session: Res<StructureSession>,
+    registry: Res<AtomicVoxelRegistry>,
     mut labels: Query<(&Label, &mut Text)>,
     actions: Query<(Entity, &Action, Has<InteractionDisabled>)>,
     mut cells: Query<(
@@ -283,14 +300,37 @@ fn sync_tools(
     for (label, mut text) in &mut labels {
         let value = match label {
             Label::Document => format!(
-                "{}.toml · Edge {edge}{}",
+                "{} · Profile: {} · Edge {edge}{}",
                 session.draft.name.as_ref(),
+                session.draft.profile_name(),
                 if session.draft.dirty {
                     " · Unsaved"
                 } else {
                     ""
                 }
             ),
+            Label::Brush => {
+                let voxel = registry
+                    .definition(session.brush)
+                    .expect("registered brush");
+                let local = session
+                    .draft
+                    .local_id(session.brush)
+                    .map(|id| format!("#{id}"))
+                    .unwrap_or_else(|| "undeclared".into());
+                format!("{} · {local}", voxel.name)
+            }
+            Label::Dependency => {
+                if session.draft.local_id(session.brush).is_some() {
+                    "Remove dependency".into()
+                } else {
+                    "Declare voxel".into()
+                }
+            }
+            Label::CellId(cell) => cell_position(&session, *cell)
+                .and_then(|position| session.draft.occupied.get(&position))
+                .map(u32::to_string)
+                .unwrap_or_default(),
             Label::Slice => {
                 let [x, y, z] = session.origin;
                 let last = |origin: i64| origin.saturating_add(SLICE_WIDTH - 1).min(edge - 1);
@@ -306,7 +346,8 @@ fn sync_tools(
         let enabled = match *action {
             Action::Save | Action::DiscardAndQuit => session.draft.dirty,
             Action::Step { axis, direction } => step(&session, axis, direction).is_some(),
-            Action::Jump => true,
+            Action::Jump | Action::ToggleDependency => true,
+            Action::CycleVoxel => registry.entries().nth(1).is_some(),
         };
         set_button_enabled(&mut commands, entity, disabled, enabled);
     }
@@ -316,14 +357,14 @@ fn sync_tools(
             continue;
         };
         visibility.set_if_neq(Visibility::Inherited);
-        let occupied = session.draft.occupied(position);
-        if highlight.selected != occupied {
-            highlight.selected = occupied;
+        let key = session.draft.occupied.get(&position);
+        if highlight.selected != key.is_some() {
+            highlight.selected = key.is_some();
         }
-        let label = format!(
-            "{position:?}: {}",
-            if occupied { "occupied" } else { "empty" }
-        );
+        let label = match key {
+            Some(key) => format!("{position:?}: #{key} {}", session.draft.palette[key].0),
+            None => format!("{position:?}: empty"),
+        };
         if name.0 != label {
             commands.entity(entity).insert(AccessibleLabel(label));
         }
@@ -331,6 +372,7 @@ fn sync_tools(
 }
 
 fn tools_scene(font: Handle<Font>) -> impl Scene {
+    let dependency_action = Action::ToggleDependency;
     let axes = [(0, "X −", "X +"), (1, "Y −", "Y +"), (2, "Z −", "Z +")];
     let navigation = axes
         .into_iter()
@@ -340,7 +382,9 @@ fn tools_scene(font: Handle<Font>) -> impl Scene {
             })
         })
         .collect::<Vec<_>>();
-    let rows = (0..SLICE_WIDTH).map(slice_row).collect::<Vec<_>>();
+    let rows = (0..SLICE_WIDTH)
+        .map(|z| slice_row(font.clone(), z))
+        .collect::<Vec<_>>();
     bsn! {
         EditorTools
         GlobalZIndex(1)
@@ -376,6 +420,19 @@ fn tools_scene(font: Handle<Font>) -> impl Scene {
                 @button(font.clone(), "Jump to X Y Z", Action::Jump)
             ]
             --
+            Node { align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, column_gap: px(6) }
+            Children [
+                @button(font.clone(), "Next voxel", Action::CycleVoxel)
+                --
+                @label(font.clone(), Label::Brush)
+                --
+                @list_button("Toggle dependency")
+                Node { min_height: px(32), padding: {UiRect::horizontal(px(8))} }
+                dependency_action
+                on(activate)
+                Children [ @label(font.clone(), Label::Dependency) ]
+            ]
+            --
             @label(font, Label::Slice)
             --
             Node { flex_grow: 1.0, min_width: px(0), min_height: px(0), flex_direction: FlexDirection::Column, row_gap: px(2), overflow: {Overflow::scroll()} }
@@ -385,16 +442,18 @@ fn tools_scene(font: Handle<Font>) -> impl Scene {
     }
 }
 
-fn slice_row(z: i64) -> impl Scene {
+fn slice_row(font: Handle<Font>, z: i64) -> impl Scene {
     let cells = (0..SLICE_WIDTH)
         .map(|x| {
             let cell = Cell(x, z);
+            let cell_id = Label::CellId(cell);
             bsn! {
                 @list_button("Voxel")
                 cell
                 Visibility::Hidden
                 Node { width: px(24), height: px(24), border_radius: {BorderRadius::all(px(2))} }
                 on(toggle_cell)
+                Children [ @list_label(font.clone(), "", 12.0) cell_id ]
             }
         })
         .collect::<Vec<_>>();

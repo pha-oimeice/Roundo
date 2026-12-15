@@ -22,11 +22,17 @@ pub type AtomicVoxel = AtomicVoxelId;
 pub const EMPTY_VOXEL_ID: AtomicVoxelId = AtomicVoxelId(0);
 pub const SOLID_VOXEL_ID: AtomicVoxelId = AtomicVoxelId(1);
 
-/// Immutable Mod Resource definition bound to one compact voxel ID.
+/// Loaded Mod Resource definition bound to one stable compact voxel ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalAtomicVoxelData {
     pub name: ResourceName,
     pub placeable: bool,
+    /// Nonempty list of model IDs in declaration order, not asset paths.
+    pub models: Vec<String>,
+    /// None disables procedural generation for this voxel.
+    pub procedure_generator: Option<String>,
+    /// None inherits the active model's or generator's packaged collider.
+    pub collider_model: Option<String>,
 }
 
 /// Chunk-owned persistent data associated with one atomic voxel identifier.

@@ -64,7 +64,7 @@ pub use virtual_chunk::{
 };
 pub use voxel_registry::{
     AtomicVoxelRegistry, AtomicVoxelRegistryError, DEFAULT_PLACED_VOXEL_SLOT,
-    GENERATED_SOLID_VOXEL_SLOT,
+    GENERATED_SOLID_VOXEL_SLOT, VoxelChoice,
 };
 
 pub use world_interaction_budget::{

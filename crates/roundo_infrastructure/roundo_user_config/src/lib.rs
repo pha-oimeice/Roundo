@@ -1,5 +1,6 @@
 //! Client settings, server and shared configuration, and launcher save records.
 
+mod asset_profiles;
 mod character_action;
 mod client_settings;
 mod config_directory;
@@ -7,6 +8,7 @@ mod config_document;
 mod launcher_records;
 mod process_config;
 
+pub use asset_profiles::AssetProfiles;
 pub use character_action::CharacterActionConfig;
 pub use client_settings::*;
 pub use config_directory::ConfigDirectory;

@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn extract_loaded_chunks(
     mut extracted: ResMut<ExtractedChunks>,
+    registry: Extract<Res<crate::AtomicVoxelRegistry>>,
     chunks: Extract<
         Query<(
             Entity,
@@ -14,6 +15,20 @@ pub(super) fn extract_loaded_chunks(
         )>,
     >,
 ) {
+    // Snapshot the GPU mapping for the worker, including in-flight replacements.
+    // An explicit override equal to the inherited hull needs no geometry rebuild.
+    let mut sources_changed = false;
+    if registry.is_changed() || extracted.epoch == 0 {
+        let models = registry
+            .entries()
+            .filter_map(|(id, voxel)| voxel.procedure_generator.is_none().then_some(id))
+            .collect::<HashSet<_>>();
+        if models != *extracted.model_voxels {
+            extracted.model_voxels = Arc::new(models);
+            extracted.source_revision = extracted.source_revision.wrapping_add(1);
+            sources_changed = true;
+        }
+    }
     extracted.epoch = extracted.epoch.wrapping_add(1);
     extracted.changes.clear();
     let mut observed_local_coordinates = std::collections::HashSet::new();
@@ -29,7 +44,8 @@ pub(super) fn extract_loaded_chunks(
                 world_from_local: global_transform.to_matrix().to_cols_array(),
             });
         }
-        if !local_coordinate.is_changed()
+        if !sources_changed
+            && !local_coordinate.is_changed()
             && extracted
                 .tracked
                 .get(&local_coordinate_id)
@@ -58,6 +74,7 @@ pub(super) fn extract_loaded_chunks(
                 installation: chunk.coordinate_installation,
                 load: chunk.installation_revision,
                 content: chunk.revision,
+                source_revision: extracted.source_revision,
             };
             current.insert(coordinate, revision);
             if previous.get(&coordinate) == Some(&revision) && !transform_changed {
@@ -215,11 +232,11 @@ pub(super) fn prepare_residency(
             }
             continue;
         }
-        let request = residency
-            .svo_uploads
-            .as_ref()
-            .unwrap()
-            .request(observed.id, Arc::clone(&observed.svo));
+        let request = residency.svo_uploads.as_ref().unwrap().request(
+            observed.id,
+            Arc::clone(&observed.svo),
+            Arc::clone(&extracted.model_voxels),
+        );
         residency.pending_svos.insert(
             observed.id,
             PendingSvo {

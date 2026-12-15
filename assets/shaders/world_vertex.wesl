@@ -26,6 +26,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) geometry_lod: u32,
     @location(4) @interpolate(flat) chunk_coordinate: vec3<i32>,
     @location(5) @interpolate(flat) material_seed: u32,
+    @location(6) @interpolate(flat) model_surface: u32,
 }
 
 fn face_normal(face: u32) -> vec3<f32> {
@@ -61,7 +62,8 @@ fn vertex(
     let generated = quads[vertex_index / 6u].data;
     let corner_index = vertex_index % 6u;
     let chunk = chunks[chunk_index];
-    var face = generated.x;
+    // Bit 30 is free above the two packed 15-bit proxy points.
+    var face = generated.x & 7u;
     let slice = generated.y;
     let u = generated.z & 255u;
     let v = generated.z >> 8u;
@@ -109,5 +111,6 @@ fn vertex(
     output.geometry_lod = lod;
     output.chunk_coordinate = chunk.chunk_coordinate.xyz;
     output.material_seed = chunk.metadata.y;
+    output.model_surface = (generated.x >> 30u) & 1u;
     return output;
 }

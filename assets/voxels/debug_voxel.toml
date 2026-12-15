@@ -1,0 +1,6 @@
+name = "debug_voxel"
+id = 1
+placeable = true
+models = ["unit_cube"]
+procedure_generator = "debug_voxel"
+collider_model = ""

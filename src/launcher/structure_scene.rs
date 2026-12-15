@@ -8,7 +8,7 @@ use bevy::{
 };
 use roundo_local_coordinate::{
     AtomicVoxelId, AtomicVoxelRegistry, EMPTY_VOXEL_ID, LocalCoordinate, LocalCoordinateId,
-    LocalCoordinateIdentity, PositionedAtomicVoxel, SOLID_MATERIAL_ID,
+    LocalCoordinateIdentity, PositionedAtomicVoxel,
 };
 use roundo_marionette::ClientPlayerController;
 use roundo_rendering::DebugCamera;
@@ -33,7 +33,7 @@ pub(super) struct StructureSession {
     pub(super) draft: StructureDraft,
     pub(super) origin: [i64; 3],
     pub(super) notice: String,
-    solid: AtomicVoxelId,
+    pub(super) brush: AtomicVoxelId,
     preview: Option<Entity>,
 }
 
@@ -51,14 +51,40 @@ impl StructureSession {
                 "This {edge}-voxel edge exceeds the renderer's unit-grid range ({limit})."
             ));
         }
+        let brush = draft
+            .palette
+            .values()
+            .next()
+            .map(|(_, voxel)| *voxel)
+            .unwrap_or_else(|| registry.default_placed_voxel());
         Ok(Self {
             library,
             draft,
-            solid: registry.generated_voxel(SOLID_MATERIAL_ID),
+            brush,
             origin: [0; 3],
             notice: String::new(),
             preview: None,
         })
+    }
+
+    pub(super) fn cycle_brush(&mut self, registry: &AtomicVoxelRegistry) {
+        let mut entries = registry.entries();
+        self.brush = entries
+            .find(|(id, _)| *id > self.brush)
+            .or_else(|| registry.entries().next())
+            .expect("registry has a placement voxel")
+            .0;
+    }
+
+    pub(super) fn toggle_dependency(
+        &mut self,
+        registry: &AtomicVoxelRegistry,
+    ) -> Result<(), String> {
+        if self.draft.local_id(self.brush).is_some() {
+            self.draft.remove_dependency(self.brush)
+        } else {
+            self.draft.declare(self.brush, registry)
+        }
     }
 
     pub(super) fn save(&mut self) -> Result<(), String> {
@@ -79,20 +105,36 @@ impl StructureSession {
             .get_mut(entity)
             .map_err(|error| error.to_string())?;
         let voxel_position = grid_position(position);
-        let occupied = self.draft.occupied(position);
-        if preview.voxel(voxel_position) != occupied.then_some(self.solid) {
+        let old = self
+            .draft
+            .occupied
+            .get(&position)
+            .map(|key| self.draft.palette[key].1);
+        if preview.voxel(voxel_position) != old {
             return Err("Structure draft and its preview no longer agree".into());
         }
-        let voxel = if occupied { EMPTY_VOXEL_ID } else { self.solid };
+        let next = if old.is_some() {
+            None
+        } else {
+            Some(
+                self.draft
+                    .local_id(self.brush)
+                    .ok_or("Declare the voxel before placing it.")?,
+            )
+        };
+        let voxel = next.map_or(EMPTY_VOXEL_ID, |key| self.draft.palette[&key].1);
         if !preview.apply_voxel(PositionedAtomicVoxel {
             position: voxel_position,
             voxel,
         }) {
             return Err("The voxel preview did not accept the edit".into());
         }
-        self.draft
-            .toggle(position)
-            .expect("the voxel was validated against this draft");
+        if let Some(key) = next {
+            self.draft.occupied.insert(position, key);
+        } else {
+            self.draft.occupied.remove(&position);
+        }
+        self.draft.dirty = true;
         Ok(())
     }
 }
@@ -113,10 +155,10 @@ fn install_scene(
     mut debug: Single<&mut Camera, With<DebugCamera>>,
 ) {
     let preview =
-        LocalCoordinate::from_voxels(session.draft.occupied_positions().map(|position| {
+        LocalCoordinate::from_voxels(session.draft.occupied.iter().map(|(&position, key)| {
             PositionedAtomicVoxel {
                 position: grid_position(position),
-                voxel: session.solid,
+                voxel: session.draft.palette[key].1,
             }
         }));
     let edge = session.draft.bounds.as_ref()[0] as f32;

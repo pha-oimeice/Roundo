@@ -201,6 +201,36 @@ impl SaveDirectory {
         Ok((profiles.entries, profiles.selected))
     }
 
+    /// Stage a new named profile's data before publishing its ID and selection
+    /// together. The caller owns cleanup of staged data on a failed publication.
+    pub fn create_selected_profile(
+        &self,
+        profile: ProfileRecord,
+        expected: Option<LauncherEntryId>,
+        stage: impl FnOnce(LauncherEntryId) -> Result<(), String>,
+    ) -> Result<LauncherEntryId, String> {
+        let id = LauncherEntryId(Uuid::new_v4());
+        self.edit_launcher_entries::<ProfileRecord, _>(|profiles| {
+            if profiles.selected != expected {
+                return Err("profile selection changed on disk; reload before saving".into());
+            }
+            if profiles
+                .entries
+                .values()
+                .any(|entry| entry.name == profile.name)
+            {
+                return Err(format!("profile `{}` already exists", profile.name));
+            }
+            let Entry::Vacant(entry) = profiles.entries.entry(id) else {
+                return Err(format!("UUID `{id}` already exists"));
+            };
+            stage(id)?;
+            entry.insert(profile);
+            profiles.selected = Some(id);
+            Ok(id)
+        })
+    }
+
     pub fn toggle_profile_selection(
         &self,
         id: LauncherEntryId,

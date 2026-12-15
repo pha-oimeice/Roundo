@@ -1,0 +1,3 @@
+[slots]
+"roundo.default-placed-voxel" = "debug_voxel"
+"roundo.generated-solid-voxel" = "debug_voxel"

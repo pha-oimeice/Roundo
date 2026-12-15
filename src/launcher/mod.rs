@@ -11,7 +11,7 @@ use bevy::{
     window::WindowMode,
 };
 use roundo_infrastructure::toolbox::fs::get_exe_root_path;
-use roundo_local_coordinate::{WorldRenderPlugin, WorldRenderSettings};
+use roundo_local_coordinate::{AtomicVoxelRegistry, WorldRenderPlugin, WorldRenderSettings};
 use roundo_rendering::RoundoRenderingPlugin;
 
 mod config;
@@ -34,6 +34,14 @@ impl Plugin for RoundoLauncherPlugin {
     fn build(&self, app: &mut App) {
         let config = config_store::ClientConfigStore::new(config::load_config());
         let settings = config.settings();
+        let voxels = AtomicVoxelRegistry::load_base(
+            &bundled_assets_root().join("voxels"),
+            &get_exe_root_path().join("saves/voxels"),
+        )
+        .unwrap_or_else(|error| panic!("cannot load voxel definitions: {error}"));
+        voxels
+            .validate_world()
+            .unwrap_or_else(|error| panic!("cannot initialize world voxels: {error}"));
         app.add_plugins((
             DefaultPlugins
                 .set(AssetPlugin {
@@ -60,6 +68,7 @@ impl Plugin for RoundoLauncherPlugin {
             geometry_lod_pixel_error: settings.world.geometry_lod_pixel_error,
             ..Default::default()
         })
+        .insert_resource(voxels)
         .insert_resource(config)
         .add_systems(Startup, || info!("Roundo launcher started"))
         .add_systems(Update, config_store::sync_runtime_settings)
