@@ -1,3 +1,4 @@
+use super::super::attribute_library::AttributeLibrary;
 use super::super::local_game::{
     LocalControl, LocalLogin, LocalScreen, LocalSpawnError, install_save_terrain,
     start_local_player,
@@ -69,6 +70,8 @@ struct LocalSave {
 }
 
 struct ActiveLocalSave {
+    // Retain the save's own static snapshot; point calculations are not part of the launcher.
+    _attributes: roundo_attribute::AttributeGraph,
     row: Entity,
     started_at: Instant,
 }
@@ -102,7 +105,22 @@ struct AddSaveButton;
 struct SaveFormSlot;
 
 #[derive(Clone, Component, Default)]
-struct SaveForm(Option<LocalTerrainAlgorithm>);
+struct SaveForm {
+    terrain: Option<LocalTerrainAlgorithm>,
+    attributes: Option<String>,
+}
+
+impl SaveForm {
+    fn read(&self, input: &EditableText) -> Option<(String, LocalTerrainAlgorithm, &str)> {
+        Some((SAVE_NAME.read(input)?, self.terrain?, self.attributes.as_deref()?))
+    }
+}
+
+#[derive(Clone, Component)]
+struct AttributeOption(String);
+
+#[derive(Clone, Component, Default)]
+struct AttributeCaption;
 
 #[derive(Clone, Component, Default)]
 struct TerrainPickerButton;
@@ -220,6 +238,7 @@ fn toggle_save_form(
     _: On<Activate>,
     mut commands: Commands,
     slot: Single<Entity, With<SaveFormSlot>>,
+    attributes: Res<AttributeLibrary>,
     form: Query<Entity, With<SaveForm>>,
     font: Res<LauncherFont>,
     add_button: Single<Entity, With<AddSaveButton>>,
@@ -229,22 +248,72 @@ fn toggle_save_form(
         close_directory_form(&mut commands, &mut focus, form, *add_button);
     } else {
         commands
-            .spawn_scene(save_form_scene(font.0.clone()))
+            .spawn_scene(save_form_scene(font.0.clone(), &attributes))
             .insert(ChildOf(*slot));
     }
 }
 
-fn save_form_scene(font: Handle<Font>) -> impl Scene {
+fn save_form_scene(font: Handle<Font>, attributes: &AttributeLibrary) -> impl Scene + use<> {
     let terrain = terrain_picker_scene(font.clone());
+    let options = attributes
+        .profiles
+        .names()
+        .1
+        .map(|name| {
+            let option = AttributeOption(name.to_owned());
+            let label = name.to_owned();
+            bsn! {
+                @FeathersButton { @caption: bsn! { @caption(label) } }
+                option
+                on(select_attribute_profile)
+            }
+        })
+        .collect::<Vec<_>>();
+    let attribute_font = font.clone();
     let form = SAVE_NAME.create_scene(
         font,
         "Create a save",
         bsn! { AccessibleLabel("Save name") SaveNameInput on(update_create_button) },
-        bsn_list! { @{terrain} },
+        bsn_list! {
+            @{terrain}
+            --
+            @launcher_label_with_font(attribute_font.clone(), "Select attribute profile*", 16.0)
+            AttributeCaption
+            --
+            Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6) }
+            InheritableFont { font: {attribute_font.clone()}, font_size: FontSize::Px(16.0) }
+            Children [ {options} ]
+        },
         bsn! { on(cancel_save_form) },
         bsn! { CreateSaveButton on(create_save) },
     );
     bsn! { @{form} SaveForm }
+}
+
+fn select_attribute_profile(
+    event: On<Activate>,
+    options: Query<(&AttributeOption, &InheritedVisibility)>,
+    mut form: Single<&mut SaveForm>,
+    mut caption: Single<&mut Text, With<AttributeCaption>>,
+    input: Single<&EditableText, With<SaveNameInput>>,
+    button: Single<(Entity, Has<InteractionDisabled>), With<CreateSaveButton>>,
+    mut commands: Commands,
+) {
+    let Ok((option, visible)) = options.get(event.entity) else {
+        return;
+    };
+    if !visible.get() {
+        return;
+    }
+    form.attributes = Some(option.0.clone());
+    caption.0 = format!("Attribute profile: {}", option.0);
+    let (button, disabled) = *button;
+    set_button_enabled(
+        &mut commands,
+        button,
+        disabled,
+        form.read(&input).is_some(),
+    );
 }
 
 fn terrain_algorithm_label(algorithm: LocalTerrainAlgorithm) -> &'static str {
@@ -315,7 +384,7 @@ fn select_terrain_algorithm(
     if !visible.get() || node.display == Display::None {
         return;
     }
-    form.0 = Some(algorithm);
+    form.terrain = Some(algorithm);
     caption.0 = terrain_algorithm_caption(algorithm);
     show_node(&mut node, &mut visibility, false);
     focus.set(*picker, FocusCause::Auto);
@@ -324,7 +393,7 @@ fn select_terrain_algorithm(
         &mut commands,
         button,
         disabled,
-        SAVE_NAME.read(&input).is_some(),
+        form.read(&input).is_some(),
     );
 }
 
@@ -341,7 +410,7 @@ fn update_create_button(
         &mut commands,
         button,
         disabled,
-        form.0.is_some() && SAVE_NAME.read(text).is_some(),
+        form.read(text).is_some(),
     );
 }
 
@@ -359,6 +428,7 @@ fn create_save(
     _: On<Activate>,
     input: Single<&EditableText, With<SaveNameInput>>,
     form: Single<(Entity, &SaveForm)>,
+    attributes: Res<AttributeLibrary>,
     list: Single<Entity, With<SaveList>>,
     add_button: Single<Entity, With<AddSaveButton>>,
     font: Res<LauncherFont>,
@@ -367,11 +437,16 @@ fn create_save(
     mut feedback: ResMut<DirectoryFeedback>,
 ) {
     let (form, selection) = *form;
-    let (Some(name), Some(terrain_algorithm)) = (SAVE_NAME.read(&input), selection.0) else {
+    let Some((name, terrain_algorithm, profile)) = selection.read(&input) else {
         return;
+    };
+    let snapshot = match attributes.snapshot(profile) {
+        Ok(snapshot) => snapshot,
+        Err(error) => return feedback.report(DirectoryKind::Local, error),
     };
     let record = LocalSaveRecord {
         name,
+        attribute_graph: Some(snapshot),
         created_at: SystemTime::now(),
         play_time: Duration::ZERO,
         terrain_algorithm: Some(terrain_algorithm),
@@ -613,6 +688,14 @@ fn load_save(
                 "Terrain algorithm changed on disk; reopen the launcher before loading.".into(),
             );
         }
+        let attributes = match world.resource::<AttributeLibrary>().open_snapshot(&current) {
+            Ok(attributes) => attributes,
+            Err(error) => {
+                return world
+                    .resource_mut::<DirectoryFeedback>()
+                    .report(DirectoryKind::Local, error);
+            }
+        };
         if let Err(error) = start_local_player(world, save_id, login) {
             return world
                 .resource_mut::<DirectoryFeedback>()
@@ -623,6 +706,7 @@ fn load_save(
             .resource_mut::<DirectoryFeedback>()
             .clear(DirectoryKind::Local);
         world.resource_mut::<LocalSession>().0 = Some(ActiveLocalSave {
+            _attributes: attributes,
             row,
             started_at: Instant::now(),
         });

@@ -26,6 +26,7 @@ pub(super) enum Function {
     DetachedDown,
     GameMenu,
     Inventory,
+    AttributeGraphPan,
     InventoryPan,
     InventoryMoveItem,
     InventoryInspect,
@@ -35,7 +36,7 @@ pub(super) enum Function {
 }
 
 impl Function {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Left,
         Self::Right,
         Self::Forward,
@@ -48,6 +49,7 @@ impl Function {
         Self::DetachedDown,
         Self::GameMenu,
         Self::Inventory,
+        Self::AttributeGraphPan,
         Self::InventoryPan,
         Self::InventoryMoveItem,
         Self::InventoryInspect,
@@ -70,6 +72,7 @@ impl Function {
             Self::DetachedDown => MOVE_DOWN_FUNCTION,
             Self::GameMenu => "roundo.game-menu",
             Self::Inventory => "roundo.inventory",
+            Self::AttributeGraphPan => "roundo.attribute-graph-pan",
             Self::InventoryPan => "roundo.inventory-pan",
             Self::InventoryMoveItem => "roundo.inventory-move-item",
             Self::InventoryInspect => "roundo.inventory-inspect",
@@ -79,13 +82,13 @@ impl Function {
         }
     }
 
-    pub(super) fn matches_inventory_button(
+    pub(super) fn matches_pointer_button(
         self,
         settings: &ClientSettingsConfig,
         button: PointerButton,
     ) -> bool {
         self.bound_keys(settings)
-            .any(|key| inventory_pointer_button(key) == Some(button))
+            .any(|key| pointer_button(key) == Some(button))
     }
 
     pub(super) fn bound_keys(
@@ -101,7 +104,7 @@ impl Function {
     }
 }
 
-fn inventory_pointer_button(key: ClientInputKey) -> Option<PointerButton> {
+fn pointer_button(key: ClientInputKey) -> Option<PointerButton> {
     match key {
         ClientInputKey::MouseLeft => Some(PointerButton::Primary),
         ClientInputKey::MouseRight => Some(PointerButton::Secondary),
@@ -124,7 +127,10 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
             .get(&edge.slot)
             .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
         for name in &slot.functions {
-            let valid = if [
+            let valid = if name == Function::AttributeGraphPan.name() {
+                // Secondary press/release are reserved by launcher menu navigation.
+                pointer_button(edge.key).is_some_and(|button| button != PointerButton::Secondary)
+            } else if [
                 Function::InventoryPan,
                 Function::InventoryMoveItem,
                 Function::InventoryInspect,
@@ -133,7 +139,7 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
             .into_iter()
             .any(|function| function.name() == name)
             {
-                inventory_pointer_button(edge.key).is_some()
+                pointer_button(edge.key).is_some()
             } else {
                 (name == LOOK_FUNCTION) == (edge.key == ClientInputKey::MouseMotion)
             };
@@ -192,6 +198,7 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             | Function::DetachedDown
             | Function::GameMenu
             | Function::Inventory
+            | Function::AttributeGraphPan
             | Function::InventoryPan
             | Function::InventoryMoveItem
             | Function::InventoryInspect
@@ -355,6 +362,7 @@ pub(super) fn sample_actions(
                 | Function::DetachedDown
                 | Function::GameMenu
                 | Function::Inventory
+                | Function::AttributeGraphPan
                 | Function::InventoryPan
                 | Function::InventoryMoveItem
                 | Function::InventoryInspect

@@ -1,3 +1,13 @@
 # Option category expansion. Unlisted input categories start expanded.
 graphics_collapsed = false
 collapsed_input_categories = []
+
+# Percent magnification; geometry is measured in logical pixels at 100%.
+[attribute_graph]
+min_zoom_percent = 20
+max_zoom_percent = 300
+zoom_step_percent = 15
+label_threshold_percent = 55
+node_diameter = 32
+column_spacing = 156
+row_spacing = 136

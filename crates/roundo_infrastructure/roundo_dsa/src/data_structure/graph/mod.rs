@@ -1,10 +1,11 @@
-//! Deterministic ordered rooted-tree storage and structural validation.
+//! Directed acyclic graph analysis and ordered rooted-tree storage.
 //!
 //! This module owns graph topology only. Domain modules decide what nodes mean
 //! and which edits should occur.
 
 #[allow(unused)]
 mod adjacency_list;
+pub mod dag;
 
 use std::{
     collections::{HashMap, HashSet},

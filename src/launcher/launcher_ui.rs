@@ -42,6 +42,7 @@ use super::{
     local_game::{LocalControl, LocalScreen},
 };
 
+mod attribute_editor;
 mod category;
 mod controls;
 mod cursor_motion;
@@ -97,6 +98,7 @@ impl Plugin for LauncherUiPlugin {
             remote_servers::RemoteDirectoryPlugin,
         ))
         .add_plugins((
+            attribute_editor::AttributeEditorPlugin,
             dev_panel::DevPanelPlugin,
             factory_menu::FactoryMenuPlugin,
             inventory::InventoryUiPlugin,

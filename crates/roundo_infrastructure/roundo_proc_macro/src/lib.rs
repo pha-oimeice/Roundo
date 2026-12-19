@@ -1,5 +1,6 @@
 //! Compile-time generators for Roundo Rust APIs.
 
+mod attribute;
 mod currency;
 mod identifier;
 mod item_data;
@@ -7,6 +8,14 @@ mod resource_access;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, Ident, parse_macro_input};
+
+/// Registers a compiled attribute, named after the struct unless `#[attribute(name = "...")]` is present.
+#[proc_macro_derive(Attribute, attributes(attribute))]
+pub fn derive_attribute(input: TokenStream) -> TokenStream {
+    attribute::expand(parse_macro_input!(input as DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Implements the compile-time currency identity and type reflection for a concrete struct.
 /// The configuration key defaults to the struct name; `#[currency(id = "...")]` overrides it.

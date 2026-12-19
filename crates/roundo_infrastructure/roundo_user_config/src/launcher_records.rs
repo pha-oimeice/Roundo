@@ -63,9 +63,13 @@ impl LocalTerrainAlgorithm {
     pub const ALL: [Self; 3] = [Self::Superflat, Self::InfiniteSpheres, Self::Maze];
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSaveRecord {
     pub name: String,
+    /// Independent authored data, never a reference to a mutable profile.
+    /// The attribute domain checks the contents when opening this save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_graph: Option<toml::Table>,
     pub created_at: SystemTime,
     pub play_time: Duration,
     // Unusable values stay on disk but are excluded from the editable projection.
@@ -138,6 +142,9 @@ mod private {
         }
 
         fn validate_creation(&self) -> Result<(), &'static str> {
+            self.attribute_graph
+                .as_ref()
+                .ok_or("a new save requires an attribute graph")?;
             self.terrain_algorithm
                 .map(|_| ())
                 .ok_or("a new save requires a valid terrain algorithm")

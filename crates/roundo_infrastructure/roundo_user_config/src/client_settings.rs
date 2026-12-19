@@ -218,12 +218,45 @@ pub struct ClientWorldSettingsConfig {
     pub geometry_lod_pixel_error: f32,
 }
 
-/// Persistent Option category expansion. Unlisted input categories start expanded.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// Unlisted Option categories start expanded. Graph geometry is local UI data,
+/// independent of the selected definition profile or save.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ClientUiConfig {
+    #[serde(default)]
     pub graphics_collapsed: bool,
+    #[serde(default)]
     pub collapsed_input_categories: BTreeSet<String>,
+    pub attribute_graph: GraphViewConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphViewConfig {
+    pub min_zoom_percent: u16,
+    pub max_zoom_percent: u16,
+    pub zoom_step_percent: u16,
+    pub label_threshold_percent: u16,
+    pub node_diameter: u16,
+    pub column_spacing: u16,
+    pub row_spacing: u16,
+}
+
+impl GraphViewConfig {
+    pub(crate) fn validate(self) -> Result<(), String> {
+        if self.min_zoom_percent == 0
+            || self.min_zoom_percent > self.max_zoom_percent
+            || self.zoom_step_percent == 0
+        {
+            return Err("client/ui.toml: expected positive, ordered attribute graph zoom limits and a positive step".into());
+        }
+        if self.node_diameter == 0
+            || self.column_spacing <= self.node_diameter
+            || u32::from(self.row_spacing) <= u32::from(self.node_diameter) * 2
+        {
+            return Err("client/ui.toml: graph columns must exceed the node diameter and rows must exceed twice the diameter".into());
+        }
+        Ok(())
+    }
 }
 
 /// The currently declared name identifies an input category; its list index can change.

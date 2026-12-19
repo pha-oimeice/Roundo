@@ -1,0 +1,23 @@
+source_order = ["Strength", "Dexterity", "Constitution", "Intelligence", "Wisdom", "Charisma"]
+
+[attributes.Strength]
+maximum = 20
+
+[attributes.Dexterity]
+maximum = 20
+
+[attributes.Constitution]
+maximum = 20
+
+[attributes.Intelligence]
+maximum = 20
+
+[attributes.Wisdom]
+maximum = 20
+
+[attributes.Charisma]
+maximum = 20
+
+[attributes.ExplosivePower]
+maximum = 20
+prerequisites = ["Strength"]

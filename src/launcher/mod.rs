@@ -14,6 +14,7 @@ use roundo_infrastructure::toolbox::fs::get_exe_root_path;
 use roundo_local_coordinate::{AtomicVoxelRegistry, WorldRenderPlugin, WorldRenderSettings};
 use roundo_rendering::RoundoRenderingPlugin;
 
+mod attribute_library;
 mod config;
 mod config_store;
 mod launcher_ui;

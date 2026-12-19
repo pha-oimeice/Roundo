@@ -17,12 +17,13 @@ use roundo_local_coordinate::AtomicVoxelRegistry;
 use std::collections::BTreeMap;
 
 use super::{
-    LauncherFont, LauncherMenu, LocalScreen, back_from_launcher_panel,
+    LauncherFont, LauncherMenu, LocalScreen, attribute_editor, back_from_launcher_panel,
     directory::{
         DirectoryFeedback, DirectoryKind, directory_row_action_scene, directory_row_details_scene,
         directory_row_scene, directory_row_title_scene, directory_scene,
         sync_directory_row_visibility,
     },
+    floating_menu_panel_scene,
     form::{TextField, close_directory_form},
     highlight::set_button_enabled,
     launcher_directory_card_scene, launcher_label_with_font, list_button, list_label,
@@ -75,6 +76,7 @@ struct DevPanel;
 pub(super) enum DevPage {
     Structures,
     Voxels,
+    Attributes,
 }
 
 #[derive(Clone, Copy, Component)]
@@ -157,6 +159,10 @@ pub(super) fn scene(
     let voxels_page = DevPage::Voxels;
     let structures_button = OpenPage(structures_page);
     let voxels_button = OpenPage(voxels_page);
+    let attributes = attribute_editor::scene(font.clone(), emoji_font.clone());
+    let graph = attribute_editor::graph_view::scene(font.clone());
+    let attributes_page = DevPage::Attributes;
+    let attributes_button = OpenPage(attributes_page);
     bsn! {
         @menu_rail::overlay_scene(side)
         DevPanel
@@ -168,8 +174,12 @@ pub(super) fn scene(
                 structures_button
                 on(toggle_page)
                 --
-                @menu_rail::button_scene(side, font, "Voxel Manager", menu_emoji_scene(emoji_font, menu_icons::SPACE, 27.0))
+                @menu_rail::button_scene(side, font.clone(), "Voxel Manager", menu_emoji_scene(emoji_font.clone(), menu_icons::SPACE, 27.0))
                 voxels_button
+                on(toggle_page)
+                --
+                @menu_rail::button_scene(side, font, "Attribute Editor", menu_emoji_scene(emoji_font, menu_icons::ATTRIBUTES, 27.0))
+                attributes_button
                 on(toggle_page)
             ]
             --
@@ -181,6 +191,16 @@ pub(super) fn scene(
                 --
                 @launcher_directory_card_scene(RIGHT_GAP_PERCENT, voxels)
                 voxels_page
+                --
+                attributes_page
+                Visibility::Hidden
+                Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0), column_gap: px(12) }
+                Children [
+                    @floating_menu_panel_scene(RIGHT_GAP_PERCENT)
+                    Children [ @{attributes} ]
+                    --
+                    @{graph}
+                ]
             ]
         ]
     }

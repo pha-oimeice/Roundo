@@ -154,8 +154,9 @@ impl ConfigDirectory {
         let character: ClientCharacterSettingsConfig = self.read("client/character.toml")?;
         validate_character(&character)?;
         let world = self.read("client/world.toml")?;
-        let ui = ConfigDocument::open_optional(self.root.join(CLIENT_UI_PATH))?;
-        let ui_settings = ui.read()?;
+        let ui = ConfigDocument::open(self.root.join(CLIENT_UI_PATH))?;
+        let ui_settings: ClientUiConfig = ui.read()?;
+        ui_settings.attribute_graph.validate()?;
         ui.save::<ClientUiConfig>()?;
         let document = ConfigDocument::open(self.root.join("client/input.toml"))?;
         let input: InputConfig = document.read()?;
@@ -249,6 +250,7 @@ impl ConfigDirectory {
         let path = self.root.join(CLIENT_UI_PATH);
         let mut document = ConfigDocument::open_optional(path.clone())?;
         let mut ui: ClientUiConfig = document.read()?;
+        ui.attribute_graph.validate()?;
         let field = match category {
             ClientOptionCategory::Graphics => {
                 ui.graphics_collapsed = collapsed;

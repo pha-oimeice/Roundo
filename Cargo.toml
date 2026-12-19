@@ -8,6 +8,7 @@ avian3d.workspace = true
 bevy.workspace = true
 bevy_enhanced_input.workspace = true
 chrono.workspace = true
+roundo_attribute.workspace = true
 roundo_contracts.workspace = true
 roundo_controller.workspace = true
 roundo_creature.workspace = true
@@ -29,6 +30,7 @@ release = []
 
 [workspace]
 members = [
+    "crates/game/roundo_attribute",
     "crates/game/roundo_block_interaction",
     "crates/game/roundo_contracts",
     "crates/game/roundo_controller",
@@ -87,6 +89,7 @@ bevy_enhanced_input = "0.27.2"
 bevy_reflect = { version = "0.20.1", default-features = false, features = ["std"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 crossbeam = "0.8"
+inventory = "0.3.25"
 log = "0.4"
 num-traits = "0.2"
 openusd = { git = "https://github.com/mxpv/openusd", rev = "900ea31591348e3fbf416d4661d703aa8700771b" }
@@ -94,6 +97,7 @@ postcard = { version = "1.1", features = ["use-std"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand = "0.10"
 rand_chacha = "0.10"
+rustworkx-core = "0.18.1"
 quinn = "0.11.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -120,6 +124,7 @@ roundo_quinnet = { path = "crates/roundo_infrastructure/roundo_networking/roundo
 roundo_toolbox = { path = "crates/roundo_infrastructure/roundo_toolbox" }
 roundo_user_config = { path = "crates/roundo_infrastructure/roundo_user_config" }
 # ---
+roundo_attribute = { path = "crates/game/roundo_attribute" }
 roundo_contracts = { path = "crates/game/roundo_contracts" }
 roundo_controller = { path = "crates/game/roundo_controller" }
 roundo_creature = { path = "crates/game/roundo_creature" }

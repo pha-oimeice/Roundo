@@ -10,4 +10,5 @@ pub(super) const SEARCH: &str = "🔍";
 
 pub(super) const AVATAR: &str = "🎩";
 pub(super) const STRUCTURE: &str = "🧱";
+pub(super) const ATTRIBUTES: &str = "📊";
 pub(super) const MANUAL: &str = "📖";

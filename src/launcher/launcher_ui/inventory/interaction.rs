@@ -261,7 +261,7 @@ pub(super) fn route_pointer(
         let result = match input.action {
             PointerAction::Press(button) if inside && hovered => {
                 let bound = |function: Function| {
-                    function.matches_inventory_button(config.settings(), button)
+                    function.matches_pointer_button(config.settings(), button)
                 };
                 let context = bound(Function::InventoryContext);
                 let inspect = bound(Function::InventoryInspect);
