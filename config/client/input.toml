@@ -56,6 +56,10 @@ functions = ["roundo.inventory"]
 display_name = "Pan Attribute Graph"
 functions = ["roundo.attribute-graph-pan"]
 
+[input_slots.attribute-graph-select]
+display_name = "Select Attribute Nodes and Edges or Drag Nodes"
+functions = ["roundo.attribute-graph-select"]
+
 [input_slots.inventory-pan]
 display_name = "Pan Inventory"
 functions = ["roundo.inventory-pan"]
@@ -87,7 +91,7 @@ actions = ["look", "cycle-view"]
 
 [[input_categories]]
 name = "Interface"
-actions = ["game-menu", "inventory", "inventory-pan", "inventory-move-item", "inventory-inspect", "inventory-context", "debug-overlay", "attribute-graph-pan"]
+actions = ["game-menu", "inventory", "inventory-pan", "inventory-move-item", "inventory-inspect", "inventory-context", "debug-overlay", "attribute-graph-pan", "attribute-graph-select"]
 
 [[input_bindings]]
 slot = "game-menu"
@@ -99,6 +103,10 @@ key = "key_i"
 
 [[input_bindings]]
 slot = "attribute-graph-pan"
+key = "mouse_left"
+
+[[input_bindings]]
+slot = "attribute-graph-select"
 key = "mouse_left"
 
 [[input_bindings]]

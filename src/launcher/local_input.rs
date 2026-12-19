@@ -27,6 +27,7 @@ pub(super) enum Function {
     GameMenu,
     Inventory,
     AttributeGraphPan,
+    AttributeGraphSelect,
     InventoryPan,
     InventoryMoveItem,
     InventoryInspect,
@@ -36,7 +37,7 @@ pub(super) enum Function {
 }
 
 impl Function {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Left,
         Self::Right,
         Self::Forward,
@@ -50,6 +51,7 @@ impl Function {
         Self::GameMenu,
         Self::Inventory,
         Self::AttributeGraphPan,
+        Self::AttributeGraphSelect,
         Self::InventoryPan,
         Self::InventoryMoveItem,
         Self::InventoryInspect,
@@ -73,6 +75,7 @@ impl Function {
             Self::GameMenu => "roundo.game-menu",
             Self::Inventory => "roundo.inventory",
             Self::AttributeGraphPan => "roundo.attribute-graph-pan",
+            Self::AttributeGraphSelect => "roundo.attribute-graph-select",
             Self::InventoryPan => "roundo.inventory-pan",
             Self::InventoryMoveItem => "roundo.inventory-move-item",
             Self::InventoryInspect => "roundo.inventory-inspect",
@@ -127,7 +130,9 @@ pub(super) fn validate_input_functions(settings: &ClientSettingsConfig) -> Resul
             .get(&edge.slot)
             .ok_or_else(|| format!("Input binding references unknown slot `{}`", edge.slot))?;
         for name in &slot.functions {
-            let valid = if name == Function::AttributeGraphPan.name() {
+            let valid = if name == Function::AttributeGraphPan.name()
+                || name == Function::AttributeGraphSelect.name()
+            {
                 // Secondary press/release are reserved by launcher menu navigation.
                 pointer_button(edge.key).is_some_and(|button| button != PointerButton::Secondary)
             } else if [
@@ -199,6 +204,7 @@ pub(super) fn spawn_character_actions(commands: &mut Commands, character: Entity
             | Function::GameMenu
             | Function::Inventory
             | Function::AttributeGraphPan
+            | Function::AttributeGraphSelect
             | Function::InventoryPan
             | Function::InventoryMoveItem
             | Function::InventoryInspect
@@ -363,6 +369,7 @@ pub(super) fn sample_actions(
                 | Function::GameMenu
                 | Function::Inventory
                 | Function::AttributeGraphPan
+                | Function::AttributeGraphSelect
                 | Function::InventoryPan
                 | Function::InventoryMoveItem
                 | Function::InventoryInspect

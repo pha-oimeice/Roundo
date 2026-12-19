@@ -1,7 +1,6 @@
 //! Deterministic analysis of a simple DAG. Vertices are supplied independently
 //! of edges so that isolated vertices survive. Distances count edges.
 
-use rustworkx_core::{petgraph::graph::UnGraph, planar::is_planar};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 pub mod layout;
@@ -66,23 +65,6 @@ pub struct Dag<N> {
 }
 
 impl<N: Ord + Copy> Dag<N> {
-    /// Tests the underlying undirected graph, independently of any particular drawing.
-    /// A simple DAG cannot have loops, parallel or oppositely directed edges.
-    pub fn is_planar(&self) -> bool {
-        let mut graph = UnGraph::<(), (), usize>::with_capacity(self.nodes.len(), self.edge_count);
-        let ids: BTreeMap<_, _> = self
-            .nodes
-            .keys()
-            .map(|&id| (id, graph.add_node(())))
-            .collect();
-        for (id, node) in &self.nodes {
-            for next in &node.successors {
-                graph.add_edge(ids[id], ids[next], ());
-            }
-        }
-        is_planar(&graph)
-    }
-
     pub fn analyze(
         vertices: impl IntoIterator<Item = N>,
         edges: impl IntoIterator<Item = (N, N)>,

@@ -7,4 +7,3 @@ edition.workspace = true
 rand.workspace = true
 rand_chacha.workspace = true
 roundo_proc_macro.workspace = true
-rustworkx-core.workspace = true

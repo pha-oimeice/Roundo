@@ -32,9 +32,19 @@ impl Plugin for AttributeEditorPlugin {
             .unwrap_or_else(|e| panic!("Cannot load attribute profiles: {e}"));
         app.insert_resource(library)
             .init_resource::<View>()
+            .init_resource::<graph_view::DisplayCache>()
+            .init_resource::<graph_view::PointerState>()
+            .init_resource::<graph_view::Placements>()
+            .add_observer(apply_action)
             .add_systems(
                 Update,
-                (rebuild, filter_rows, graph_view::sync)
+                (
+                    graph_view::route_pointer,
+                    rebuild,
+                    filter_rows,
+                    graph_view::sync,
+                    graph_view::sync_edge_menu,
+                )
                     .chain()
                     .run_if(in_state(LocalScreen::Launcher)),
             );
@@ -44,25 +54,42 @@ impl Plugin for AttributeEditorPlugin {
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Page {
     #[default]
-    Attributes,
-    Graph,
-    Sources,
+    Node,
     Analysis,
     Profiles,
 }
 
-#[derive(Default, Resource)]
-struct View {
-    page: Page,
-    selected: Option<&'static str>,
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Mode {
+    #[default]
+    View,
+    Edit,
 }
 
-#[derive(Clone, Component)]
+type Name = &'static str;
+type Edge = (Name, Name);
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Endpoints {
+    start: Option<Name>,
+    end: Option<Name>,
+}
+
+#[derive(Default, Resource)]
+struct View {
+    mode: Mode,
+    page: Page,
+    endpoints: Endpoints,
+    inspected: Option<Name>,
+}
+
+#[derive(Clone, Component, Event)]
 enum Action {
     Page(Page),
-    Pick(&'static str),
-    Toggle(&'static str, &'static str),
-    Move(String, isize),
+    Select(Option<Name>, Option<graph_view::Click>),
+    Mode(Mode),
+    ReverseEdge,
+    DeleteEdge,
     Profile(String),
     Create,
     EditSave(LauncherEntryId, bool),
@@ -72,8 +99,8 @@ enum Action {
 
 #[derive(Clone, Copy, Component, PartialEq)]
 enum Field {
-    Maximum,
-    Default,
+    Maximum(Name),
+    Default(Name),
     ProfileName,
 }
 
@@ -85,14 +112,14 @@ struct Title;
 struct Notice;
 #[derive(Clone, Component, Default)]
 struct Filter;
+#[derive(Clone, Component, Default)]
+struct FilterBar;
 #[derive(Clone, Component)]
 struct Searchable(String);
 
 pub(super) fn scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
     let pages = [
-        (Page::Attributes, "Attributes"),
-        (Page::Graph, "Graph"),
-        (Page::Sources, "Sources"),
+        (Page::Node, "Node"),
         (Page::Analysis, "Analysis"),
         (Page::Profiles, "Profiles"),
     ]
@@ -122,7 +149,9 @@ pub(super) fn scene(font: Handle<Font>, emoji: Handle<Font>) -> impl Scene {
             --
             @{content}
             --
-            @search_field_scene(font, emoji, "Filter attribute editor rows", bsn! { Filter })
+            FilterBar
+            Node { display: Display::None }
+            Children [ @search_field_scene(font, emoji, "Filter attribute editor rows", bsn! { Filter }) ]
         ]
     }
 }
@@ -176,20 +205,27 @@ fn activate(
     screen: Res<State<LocalScreen>>,
     menu: Res<LauncherMenu>,
     buttons: Query<(&Action, &InheritedVisibility)>,
+    mut commands: Commands,
+) {
+    if let Ok((action, visible)) = buttons.get(event.entity)
+        && visible.get()
+        && *screen.get() == LocalScreen::Launcher
+        && *menu == LauncherMenu::Dev(DevPage::Attributes)
+    {
+        commands.trigger(action.clone());
+    }
+}
+
+fn apply_action(
+    event: On<Action>,
     inputs: Query<(&Field, &EditableText)>,
     mut view: ResMut<View>,
     mut library: ResMut<AttributeLibrary>,
+    mut pointer: ResMut<graph_view::PointerState>,
+    mut placements: ResMut<graph_view::Placements>,
     mut notice: Single<&mut Text, With<Notice>>,
 ) {
-    let Ok((action, visible)) = buttons.get(event.entity) else {
-        return;
-    };
-    if *screen.get() != LocalScreen::Launcher
-        || *menu != LauncherMenu::Dev(DevPage::Attributes)
-        || !visible.get()
-    {
-        return;
-    }
+    let action = event.event();
     let read = |field| {
         inputs
             .iter()
@@ -199,9 +235,11 @@ fn activate(
     let lib = &mut *library;
     let result = (|| -> Result<(), String> {
         if !matches!(action, Action::Discard)
-            && view.page == Page::Attributes
-            && let Some(name) = view.selected
-            && let (Some(max), Some(default)) = (read(Field::Maximum), read(Field::Default))
+            && view.mode == Mode::Edit
+            && view.page == Page::Node
+            && let Some(name) = view.inspected
+            && let (Some(max), Some(default)) =
+                (read(Field::Maximum(name)), read(Field::Default(name)))
         {
             if !max.is_empty()
                 || !default.is_empty()
@@ -222,17 +260,39 @@ fn activate(
         }
         match action {
             Action::Page(page) => view.page = *page,
-            Action::Pick(name) => {
-                view.selected = Some(name);
-                if !matches!(view.page, Page::Graph | Page::Attributes) {
-                    view.page = Page::Attributes;
+            Action::Mode(mode) => {
+                view.mode = *mode;
+                view.page = Page::Node;
+            }
+            Action::Select(node, click) => {
+                let mut click = *click;
+                if view.mode == Mode::Edit
+                    && let Some(name) = *node
+                    && let Some(from) = pointer.pending.and_then(|edge| edge.predecessor(name))
+                {
+                    lib.graph.add_prerequisite(&lib.catalogue, name, from)?;
+                    click = None;
+                }
+                // A catalogue entry awaiting its first definition is not a graph endpoint.
+                if node.is_none_or(|name| lib.graph.analysis.nodes.contains_key(name)) {
+                    pointer.select(&mut view.endpoints, *node, click);
+                } else {
+                    *pointer = default();
+                }
+                view.inspected = node.or(view.endpoints.end).or(view.endpoints.start);
+                view.page = Page::Node;
+            }
+            Action::ReverseEdge | Action::DeleteEdge => {
+                let ((from, to), _) = pointer.edge.ok_or("Select an edge first.")?;
+                if !view.endpoints.allows(&lib.graph.analysis, (from, to)) {
+                    return Err("The selected edge is outside the current path filter.".into());
+                }
+                if matches!(action, Action::ReverseEdge) {
+                    lib.graph.reverse_prerequisite(&lib.catalogue, to, from)?;
+                } else {
+                    lib.graph.remove_prerequisite(&lib.catalogue, to, from)?;
                 }
             }
-            Action::Toggle(name, predecessor) => {
-                lib.graph
-                    .toggle_prerequisite(&lib.catalogue, name, predecessor)?
-            }
-            Action::Move(name, offset) => lib.graph.move_source(name, *offset)?,
             Action::Profile(name) => lib.select_profile(name)?,
             Action::Create => {
                 lib.create_profile(&read(Field::ProfileName).ok_or("Missing profile name")?)?
@@ -245,6 +305,17 @@ fn activate(
     })();
     match result {
         Ok(()) => {
+            if !matches!(action, Action::Select(..)) {
+                *pointer = default();
+            }
+            if matches!(
+                action,
+                Action::Profile(_) | Action::Create | Action::EditSave(..) | Action::Discard
+            ) {
+                view.inspected = None;
+                view.endpoints = default();
+                *placements = default();
+            }
             view.set_changed();
             notice.0 = match action {
                 Action::Save => "Saved.".into(),
@@ -264,41 +335,50 @@ fn rebuild(
     body: Single<Entity, With<Body>>,
     mut title: Single<&mut Text, With<Title>>,
     mut buttons: Query<(&Action, &mut Highlight)>,
+    mut filter: Single<(Entity, &mut Node, &mut Visibility), With<FilterBar>>,
     mut focus: ResMut<InputFocus>,
     parents: Query<&ChildOf>,
     mut commands: Commands,
 ) {
-    if *menu != LauncherMenu::Dev(DevPage::Attributes) || !(view.is_changed() || menu.is_changed())
+    if *menu != LauncherMenu::Dev(DevPage::Attributes) {
+        return;
+    }
+    let initial = title.0.is_empty();
+    if initial || library.is_changed() || menu.is_changed() {
+        title.0 = library.title();
+    }
+    // Reordering sources also changes their displayed ranks. Never rebuild a
+    // text field just because the user hid the editor or an edit was rejected.
+    let refresh_ranks = library.is_changed() && view.page == Page::Node && view.mode == Mode::View;
+    if !initial
+        && !refresh_ranks
+        && !view.is_changed()
+        && !(menu.is_changed() && view.page == Page::Profiles)
     {
         return;
     }
-    // Keep uncommitted text when merely hiding and reopening the panel.
-    if !view.is_changed() && !title.0.is_empty() && view.page != Page::Profiles {
-        return;
-    }
-    title.0 = library.title();
+    let (bar, node, visibility) = &mut *filter;
+    super::show_node(node, visibility, view.page != Page::Node);
     for (action, mut highlight) in &mut buttons {
-        if let Action::Page(page) = action {
-            highlight.selected = *page == view.page;
+        match action {
+            Action::Page(page) => highlight.selected = *page == view.page,
+            Action::Mode(mode) => highlight.selected = *mode == view.mode,
+            _ => {}
         }
     }
-    if focus
-        .get()
-        .is_some_and(|id| parents.iter_ancestors(id).any(|parent| parent == *body))
-    {
+    if focus.get().is_some_and(|id| {
+        parents
+            .iter_ancestors(id)
+            .any(|parent| parent == *body || (view.page == Page::Node && parent == *bar))
+    }) {
         focus.clear();
     }
     commands.entity(*body).despawn_children();
     let font = &font.0;
     match view.page {
-        Page::Attributes | Page::Graph => {
+        Page::Node => {
             commands
-                .spawn_scene(attributes(font.clone(), &library, &view))
-                .insert(ChildOf(*body));
-        }
-        Page::Sources => {
-            commands
-                .spawn_scene(sources(font.clone(), &library))
+                .spawn_scene(inspector(font.clone(), &library, &view))
                 .insert(ChildOf(*body));
         }
         Page::Analysis => {
@@ -314,128 +394,102 @@ fn rebuild(
     }
 }
 
-fn attributes(font: Handle<Font>, library: &AttributeLibrary, view: &View) -> impl Scene + use<> {
+fn inspector(font: Handle<Font>, library: &AttributeLibrary, view: &View) -> impl Scene + use<> {
     let graph = &library.graph;
-    let edit_edges = view.page == Page::Graph;
-    let rows = library
-        .catalogue
-        .names()
-        .filter(|name| !edit_edges || graph.analysis.nodes.contains_key(name))
-        .map(|name| {
-            let text = if edit_edges {
-                let node = &graph.analysis.nodes[name];
-                if node.predecessors.is_empty() {
-                    format!("{name} · Source")
-                } else {
-                    format!(
-                        "{name} ← {}",
-                        node.predecessors
-                            .iter()
-                            .copied()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                }
-            } else if let Some(node) = graph.profile.attributes.get(name) {
-                format!("{name} · max {} · default {}", node.maximum, node.default)
-            } else {
-                format!("{name} · not configured")
-            };
-            let search = Searchable(text.clone());
-            let highlight = Highlight {
-                selected: view.selected == Some(name),
-                ..default()
-            };
-            bsn! { @button(font.clone(), text, Action::Pick(name)) search highlight }
-        })
-        .collect::<Vec<_>>();
-    let selected = view
-        .selected
-        .filter(|name| !edit_edges || graph.analysis.nodes.contains_key(name));
-    let heading = selected.map_or_else(
-        || "Select an attribute".to_owned(),
-        |name| {
-            if edit_edges {
-                format!("{name} · toggle direct prerequisites")
-            } else {
-                format!("{name} · minimum 0")
-            }
-        },
+    let editing = view.mode == Mode::Edit;
+    let endpoints = format!(
+        "Start: {}\nEnd: {}",
+        view.endpoints.start.unwrap_or("—"),
+        view.endpoints.end.unwrap_or("—")
     );
-    let points = selected.filter(|_| !edit_edges).map(|name| {
-        let node = graph.profile.attributes.get(name);
-        let maximum = node.map(|n| n.maximum.to_string()).unwrap_or_default();
-        let default = node.map(|n| n.default.to_string()).unwrap_or_default();
+    let selected = view
+        .inspected
+        .filter(|name| editing || graph.analysis.nodes.contains_key(name));
+    let heading = selected.unwrap_or("Select a node");
+    let definition = selected.and_then(|name| graph.profile.attributes.get(name));
+    let values = selected.filter(|_| editing).map(|name| {
+        let maximum = definition
+            .map(|n| n.maximum.to_string())
+            .unwrap_or_default();
+        let default = definition
+            .map(|n| n.default.to_string())
+            .unwrap_or_default();
         bsn! {
             Node { flex_direction: FlexDirection::Column, row_gap: px(6) }
             Children [
-                @field(font.clone(), "Maximum", Field::Maximum, maximum)
+                @field(font.clone(), "Maximum", Field::Maximum(name), maximum)
                 --
-                @field(font.clone(), "Default", Field::Default, default)
+                @field(font.clone(), "Default", Field::Default(name), default)
             ]
         }
     });
-    let options = selected
-        .filter(|_| edit_edges)
-        .into_iter()
-        .flat_map(|name| {
-            graph
-                .analysis
-                .nodes
-                .keys()
-                .copied()
-                .filter(move |&p| p != name)
-                .map(move |p| (name, p))
-        })
-        .map(|(name, p)| {
-            let enabled = graph.analysis.nodes[name].predecessors.contains(p);
-            let text = format!("{} {p}", if enabled { "−" } else { "+" });
-            let highlight = Highlight {
-                selected: enabled,
-                ..default()
-            };
-            bsn! { @button(font.clone(), text, Action::Toggle(name, p)) highlight }
-        })
-        .collect::<Vec<_>>();
+    let points = definition.filter(|_| !editing).map(|n| {
+        label(
+            font.clone(),
+            format!("Maximum: {}\nDefault: {}", n.maximum, n.default),
+        )
+    });
+    let details = selected.and_then(|name| {
+        let node = graph.analysis.nodes.get(name)?;
+        let kind = graph
+            .profile
+            .source_order
+            .iter()
+            .position(|s| s == name)
+            .map_or_else(
+                || format!("Depth: {}–{}", node.depth.shortest, node.depth.longest),
+                |index| format!("Source #{}", index + 1),
+            );
+        let incoming = node
+            .predecessors
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let outgoing = node
+            .successors
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(label(
+            font.clone(),
+            format!(
+                "{kind} · Minimum: 0\nPrerequisites ({}): {incoming}\nDependents ({}): {outgoing}",
+                node.predecessors.len(),
+                node.successors.len()
+            ),
+        ))
+    });
+    let mut actions = Vec::new();
+    if editing {
+        for name in library
+            .catalogue
+            .names()
+            .filter(|n| !graph.analysis.nodes.contains_key(n))
+        {
+            actions.push(button(
+                font.clone(),
+                format!("Configure {name}"),
+                Action::Select(Some(name), None),
+            ));
+        }
+    }
     bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(8) }
+        Node { flex_direction: FlexDirection::Column, row_gap: px(10) }
         Children [
-            @label(font.clone(), heading)
+            @label(font.clone(), endpoints)
+            --
+            @launcher_label_with_font(font, heading, 18.0)
+            --
+            @{values}
             --
             @{points}
             --
-            @wrap() Children [ {options} ]
+            @{details}
             --
-            Node { flex_direction: FlexDirection::Column, row_gap: px(4) } Children [ {rows} ]
+            @wrap() Children [ {actions} ]
         ]
-    }
-}
-
-fn sources(font: Handle<Font>, library: &AttributeLibrary) -> impl Scene + use<> {
-    let order = &library.graph.profile.source_order;
-    let rows = order
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let search = Searchable(name.clone());
-            let text = format!("{}. {name}", index + 1);
-            let moves = [(-1, "Up"), (1, "Down")]
-                .into_iter()
-                .filter(|(offset, _)| {
-                    index
-                        .checked_add_signed(*offset)
-                        .is_some_and(|i| i < order.len())
-                })
-                .map(|(offset, title)| {
-                    button(font.clone(), title, Action::Move(name.clone(), offset))
-                })
-                .collect::<Vec<_>>();
-            bsn! { @wrap() search Children [ @label(font.clone(), text) -- {moves} ] }
-        })
-        .collect::<Vec<_>>();
-    bsn! {
-        Node { flex_direction: FlexDirection::Column, row_gap: px(8) }
-        Children [ @label(font, "Source order · new sources are appended") -- {rows} ]
     }
 }
 

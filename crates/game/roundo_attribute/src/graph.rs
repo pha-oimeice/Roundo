@@ -39,6 +39,33 @@ impl Profile {
             .unwrap_or_default()
     }
 
+    fn link(&mut self, name: &str, prerequisite: &str) -> Result<(), String> {
+        let node = self
+            .attributes
+            .get_mut(name)
+            .ok_or_else(|| format!("Missing attribute `{name}`"))?;
+        node.prerequisites.push(prerequisite.to_owned());
+        self.source_order.retain(|p| p != name);
+        Ok(())
+    }
+
+    fn unlink(&mut self, name: &str, prerequisite: &str) -> Result<(), String> {
+        let node = self
+            .attributes
+            .get_mut(name)
+            .ok_or_else(|| format!("Missing attribute `{name}`"))?;
+        let index = node
+            .prerequisites
+            .iter()
+            .position(|p| p == prerequisite)
+            .ok_or_else(|| format!("Missing prerequisite `{prerequisite}` for `{name}`"))?;
+        node.prerequisites.remove(index);
+        if node.prerequisites.is_empty() {
+            self.source_order.push(name.to_owned());
+        }
+        Ok(())
+    }
+
     fn analyze(&self, catalogue: &Catalogue) -> Result<Dag<&'static str>, String> {
         let mut vertices = Vec::with_capacity(self.attributes.len());
         let mut edges = Vec::new();
@@ -58,9 +85,6 @@ impl Profile {
             }
             DagError::Cycle(path) => format!("Attribute cycle: {}", path.join(" → ")),
         })?;
-        if !dag.is_planar() {
-            return Err("Attribute graph is not planar: these prerequisites cannot be drawn without crossings.".into());
-        }
         let mut remaining = dag.sources.clone();
         for name in &self.source_order {
             if !remaining.remove(catalogue.resolve(name)?) {
@@ -155,41 +179,56 @@ impl AttributeGraph {
         Ok(())
     }
 
-    pub fn toggle_prerequisite(
+    pub fn add_prerequisite(
         &mut self,
         catalogue: &Catalogue,
         name: &str,
         prerequisite: &str,
     ) -> Result<(), String> {
         let mut next = self.profile.clone();
-        let node = next
-            .attributes
-            .get_mut(name)
-            .ok_or_else(|| format!("Missing attribute `{name}`"))?;
-        if let Some(index) = node.prerequisites.iter().position(|p| p == prerequisite) {
-            node.prerequisites.remove(index);
-            if node.prerequisites.is_empty() {
-                next.source_order.push(name.to_owned());
-            }
-        } else {
-            node.prerequisites.push(prerequisite.to_owned());
-            next.source_order.retain(|p| p != name);
-        }
+        next.link(name, prerequisite)?;
         *self = Self::compile(next, catalogue)?;
         Ok(())
     }
 
-    pub fn move_source(&mut self, name: &str, offset: isize) -> Result<(), String> {
+    pub fn remove_prerequisite(
+        &mut self,
+        catalogue: &Catalogue,
+        name: &str,
+        prerequisite: &str,
+    ) -> Result<(), String> {
+        let mut next = self.profile.clone();
+        next.unlink(name, prerequisite)?;
+        *self = Self::compile(next, catalogue)?;
+        Ok(())
+    }
+
+    /// Validate the final direction before publishing either source-order change.
+    pub fn reverse_prerequisite(
+        &mut self,
+        catalogue: &Catalogue,
+        name: &str,
+        prerequisite: &str,
+    ) -> Result<(), String> {
+        let mut next = self.profile.clone();
+        next.unlink(name, prerequisite)?;
+        next.link(prerequisite, name)?;
+        *self = Self::compile(next, catalogue)?;
+        Ok(())
+    }
+
+    /// Insert into the requested slot without reordering the other sources.
+    pub fn move_source(&mut self, name: &str, to: usize) -> Result<(), String> {
         let order = &mut self.0.profile.source_order;
         let from = order
             .iter()
             .position(|s| s == name)
             .ok_or_else(|| format!("Not a source: `{name}`"))?;
-        let to = from
-            .checked_add_signed(offset)
-            .filter(|&i| i < order.len())
-            .ok_or("Source position out of range")?;
-        order.swap(from, to);
+        if to >= order.len() {
+            return Err("Source position out of range".into());
+        }
+        let source = order.remove(from);
+        order.insert(to, source);
         Ok(())
     }
 }

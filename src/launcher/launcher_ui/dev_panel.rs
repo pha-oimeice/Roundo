@@ -196,10 +196,10 @@ pub(super) fn scene(
                 Visibility::Hidden
                 Node { display: Display::None, width: percent(100), min_width: px(0), min_height: px(0), column_gap: px(12) }
                 Children [
+                    @{graph}
+                    --
                     @floating_menu_panel_scene(RIGHT_GAP_PERCENT)
                     Children [ @{attributes} ]
-                    --
-                    @{graph}
                 ]
             ]
         ]
