@@ -30,6 +30,7 @@ pub struct ClientSettingsConfig {
     pub controls: ClientControlSettingsConfig,
     pub camera: ClientCameraSettingsConfig,
     pub character: ClientCharacterSettingsConfig,
+    pub rendering: crate::ClientRenderingConfig,
     pub world: ClientWorldSettingsConfig,
     pub ui: ClientUiConfig,
     /// Client-owned resource identities, independent of editable display names.

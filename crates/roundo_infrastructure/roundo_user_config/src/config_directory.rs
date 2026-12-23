@@ -130,6 +130,7 @@ impl ReadConfig for ItemIdentityConfig {}
 impl ReadConfig for ClientControlSettingsConfig {}
 impl ReadConfig for ClientCameraSettingsConfig {}
 impl ReadConfig for ClientCharacterSettingsConfig {}
+impl ReadConfig for crate::ClientRenderingConfig {}
 impl ReadConfig for ClientWorldSettingsConfig {}
 impl ReadConfig for ClientUiConfig {}
 
@@ -153,6 +154,8 @@ impl ConfigDirectory {
         let camera = self.read("client/camera.toml")?;
         let character: ClientCharacterSettingsConfig = self.read("client/character.toml")?;
         validate_character(&character)?;
+        let rendering: crate::ClientRenderingConfig = self.read("client/rendering.toml")?;
+        rendering.validate()?;
         let world = self.read("client/world.toml")?;
         let ui = ConfigDocument::open(self.root.join(CLIENT_UI_PATH))?;
         let ui_settings: ClientUiConfig = ui.read()?;
@@ -166,6 +169,7 @@ impl ConfigDirectory {
             controls,
             camera,
             character,
+            rendering,
             world,
             ui: ui_settings,
             input_slots: input.input_slots,

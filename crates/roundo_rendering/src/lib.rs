@@ -3,8 +3,10 @@
 mod collider_debug;
 mod creature_visual;
 mod debug_camera;
+mod particle;
 mod render_object;
 mod skeleton_debug;
+mod visual_integrity;
 
 pub use collider_debug::ColliderDebug;
 pub use creature_visual::{CreatureSightVisual, CreatureVisualPlugin, LocalCreatureDebugVisual};
@@ -17,7 +19,12 @@ pub use render_object::{
     update_render_object_transform, update_render_object_visibility,
 };
 
+pub use particle::{
+    AvatarVisualAssets, AvatarVisualLoad, AvatarVisualPlugin, AvatarVisualReady, ParticleMesh,
+    PreparedAvatarVisual,
+};
 pub use skeleton_debug::SkeletonDebug;
+pub use visual_integrity::VisualIntegrity;
 
 use bevy::prelude::{App, Plugin};
 

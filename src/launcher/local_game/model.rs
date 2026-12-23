@@ -1,14 +1,6 @@
-use std::path::Path;
-
-use bevy::{
-    asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState},
-    ecs::system::SystemParam,
-    gltf::{Gltf, GltfLoaderSettings, convert_coordinates::GltfConvertCoordinates},
-    prelude::*,
-    world_serialization::{WorldAsset, WorldAssetRoot},
-};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use roundo_infrastructure::user_config::ClientCharacterSettingsConfig;
-use roundo_rendering::SkeletonDebug;
+use roundo_rendering::{AvatarVisualAssets, AvatarVisualLoad, PreparedAvatarVisual, SkeletonDebug};
 
 use crate::launcher::config_store::ClientConfigStore;
 
@@ -40,7 +32,7 @@ pub(in crate::launcher) struct PendingAvatarModel {
 }
 
 enum AvatarLoadPhase {
-    Loading(Handle<Gltf>),
+    Loading(AvatarVisualLoad),
     Instantiating(Entity),
 }
 
@@ -78,7 +70,7 @@ impl AvatarModelSelection {
         if active.id != id {
             self.pending = Some(PendingAvatarModel {
                 id: id.to_owned(),
-                phase: AvatarLoadPhase::Loading(load_model(server, &model.path)),
+                phase: AvatarLoadPhase::Loading(AvatarVisualLoad::start(server, &model.path)),
             });
         }
         Ok(())
@@ -99,7 +91,7 @@ impl AvatarModelSelection {
         let entity = commands
             .spawn((
                 Name::new("Local Character Model"),
-                model.scene,
+                model.visual,
                 model.animation,
                 transform,
                 Visibility::Hidden,
@@ -157,7 +149,7 @@ pub(super) fn begin_avatar_session(
         active: None,
         pending: Some(PendingAvatarModel {
             id: settings.default_model.clone(),
-            phase: AvatarLoadPhase::Loading(load_model(&server, &model.path)),
+            phase: AvatarLoadPhase::Loading(AvatarVisualLoad::start(&server, &model.path)),
         }),
         error: None,
     });
@@ -180,7 +172,7 @@ pub(super) fn prepare_avatar_switch(
     let (owner, transform) = models
         .get(active.entity)
         .expect("active avatar belongs to the character");
-    match assets.prepare(&selection) {
+    match assets.prepare(&mut selection) {
         Ok(Some(model)) => selection.stage(&mut commands, owner.parent(), *transform, model),
         Ok(None) => {}
         Err(message) => {
@@ -191,32 +183,15 @@ pub(super) fn prepare_avatar_switch(
     }
 }
 
-fn load_model(server: &AssetServer, path: &Path) -> Handle<Gltf> {
-    server
-        .load_builder()
-        .with_settings(|settings: &mut GltfLoaderSettings| {
-            settings.load_animations = true;
-            settings.load_cameras = false;
-            settings.load_lights = false;
-            settings.convert_coordinates = Some(GltfConvertCoordinates {
-                rotate_scene_entity: true,
-                ..Default::default()
-            });
-        })
-        .load(path.to_path_buf())
-}
-
 pub(super) struct PreparedAvatarModel {
-    scene: WorldAssetRoot,
+    visual: PreparedAvatarVisual,
     animation: CharacterAnimationGraph,
 }
 
 #[derive(SystemParam)]
 pub(super) struct CharacterModelAssets<'w> {
     config: Res<'w, ClientConfigStore>,
-    server: Res<'w, AssetServer>,
-    models: Res<'w, Assets<Gltf>>,
-    scenes: Res<'w, Assets<WorldAsset>>,
+    visuals: AvatarVisualAssets<'w>,
     clips: ResMut<'w, Assets<AnimationClip>>,
     graphs: ResMut<'w, Assets<AnimationGraph>>,
 }
@@ -224,48 +199,26 @@ pub(super) struct CharacterModelAssets<'w> {
 impl CharacterModelAssets<'_> {
     pub(super) fn prepare(
         &mut self,
-        selection: &AvatarModelSelection,
+        selection: &mut AvatarModelSelection,
     ) -> Result<Option<PreparedAvatarModel>, String> {
         let Some(PendingAvatarModel {
-            phase: AvatarLoadPhase::Loading(handle),
-            ..
-        }) = &selection.pending
+            phase: AvatarLoadPhase::Loading(load),
+            id,
+        }) = &mut selection.pending
         else {
             return Ok(None);
         };
-        let path = handle.path().expect("character model is a file asset");
-        if let Some(LoadState::Failed(error)) = self.server.get_load_state(handle.id()) {
-            return Err(format!("Cannot load {path}: {error}"));
-        }
-        let Some(model) = self.models.get(handle) else {
+        let Some((model, world, visual)) = self.visuals.prepare(load)? else {
             return Ok(None);
         };
-        let scene = model
-            .default_scene
-            .as_ref()
-            .ok_or_else(|| format!("Character model {path} does not declare a default scene."))?;
-        match self.server.get_load_states(scene.id()) {
-            Some((LoadState::Failed(error), _, _))
-            | Some((_, DependencyLoadState::Failed(error), _))
-            | Some((_, _, RecursiveDependencyLoadState::Failed(error))) => Err(format!(
-                "Cannot load the character scene from {path}: {error}"
-            )),
-            Some((LoadState::Loaded, _, RecursiveDependencyLoadState::Loaded)) => {
-                let world = self.scenes.get(scene).expect("loaded character scene");
-                let animation = CharacterAnimationGraph::build(
-                    model,
-                    world,
-                    &self.config.settings().character,
-                    &mut self.clips,
-                    &mut self.graphs,
-                )
-                .map_err(|error| format!("Cannot animate character model {path}: {error}"))?;
-                Ok(Some(PreparedAvatarModel {
-                    scene: WorldAssetRoot(scene.clone()),
-                    animation,
-                }))
-            }
-            _ => Ok(None),
-        }
+        let animation = CharacterAnimationGraph::build(
+            model,
+            world,
+            &self.config.settings().character,
+            &mut self.clips,
+            &mut self.graphs,
+        )
+        .map_err(|error| format!("Cannot animate character model `{id}`: {error}"))?;
+        Ok(Some(PreparedAvatarModel { visual, animation }))
     }
 }

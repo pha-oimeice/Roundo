@@ -7,6 +7,7 @@ mod config_directory;
 mod config_document;
 mod launcher_records;
 mod process_config;
+mod rendering;
 
 pub use asset_profiles::AssetProfiles;
 pub use character_action::CharacterActionConfig;
@@ -18,6 +19,7 @@ pub use launcher_records::{
     RemoteServerRecord, SaveDirectory,
 };
 pub use process_config::*;
+pub use rendering::{ClientRenderingConfig, ParticleConfig, ParticleLayerConfig};
 
 use roundo_toolbox::fs::get_exe_root_path;
 use serde::{Deserialize, Serialize};

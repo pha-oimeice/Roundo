@@ -473,7 +473,7 @@ fn activate_local_character(
         ));
         return;
     }
-    let model = match assets.prepare(&avatars) {
+    let model = match assets.prepare(&mut avatars) {
         Ok(Some(ready)) => ready,
         Ok(None) => return,
         Err(message) => {

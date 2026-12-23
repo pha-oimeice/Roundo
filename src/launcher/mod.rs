@@ -12,7 +12,7 @@ use bevy::{
 };
 use roundo_infrastructure::toolbox::fs::get_exe_root_path;
 use roundo_local_coordinate::{AtomicVoxelRegistry, WorldRenderPlugin, WorldRenderSettings};
-use roundo_rendering::RoundoRenderingPlugin;
+use roundo_rendering::{AvatarVisualPlugin, RoundoRenderingPlugin};
 
 mod attribute_library;
 mod config;
@@ -69,6 +69,10 @@ impl Plugin for RoundoLauncherPlugin {
             geometry_lod_pixel_error: settings.world.geometry_lod_pixel_error,
             ..Default::default()
         })
+        .add_plugins(AvatarVisualPlugin::new(
+            settings,
+            local_game::LocalScreen::Launcher,
+        ))
         .insert_resource(voxels)
         .insert_resource(config)
         .add_systems(Startup, || info!("Roundo launcher started"))

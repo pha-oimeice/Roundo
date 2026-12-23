@@ -3,7 +3,7 @@ use bevy::{
     ecs::system::SystemParam,
     gltf::Gltf,
     prelude::*,
-    world_serialization::{WorldAsset, WorldInstanceReady},
+    world_serialization::WorldAsset,
 };
 use roundo_creature::{
     AabbDimensions, BodyOrientation, Crouch, DashEnded, DashStarted, GazeOrientation,
@@ -305,7 +305,7 @@ impl HeadLookState {
 }
 
 pub(super) fn bind_character_animation(
-    ready: On<WorldInstanceReady>,
+    ready: On<roundo_rendering::AvatarVisualReady>,
     mut commands: Commands,
     mut selection: ResMut<AvatarModelSelection>,
     models: Query<(&ChildOf, &CharacterAnimationGraph)>,
@@ -314,6 +314,7 @@ pub(super) fn bind_character_animation(
     targets: Query<(&AnimationTargetId, &AnimatedBy)>,
 ) {
     let binding = (|| -> Result<Entity, String> {
+        ready.result.clone()?;
         let (body, animation) = models
             .get(ready.entity)
             .map_err(|_| "The avatar instance lacks its body or animation graph.")?;

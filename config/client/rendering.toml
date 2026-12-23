@@ -1,0 +1,27 @@
+# The sample budget covers the entire model, not each primitive.
+[particles]
+count = 49152
+seed = 3217
+prewarm = true
+# Least-recently-used mesh bakes retained in memory between selections.
+cache_meshes = 8
+assembly_seconds = 1.4
+scatter_radius = 1.6
+mist_fraction = 0.24
+
+# Distances are world units. Sigma is the Gaussian standard deviation.
+[particles.body]
+sigma = 0.007
+opacity = 0.82
+response_seconds = 0.032
+inertia = 0.09
+turbulence = 0.0
+frequency_hz = 0.65
+
+[particles.mist]
+sigma = 0.028
+opacity = 0.075
+response_seconds = 0.13
+inertia = 0.48
+turbulence = 0.0
+frequency_hz = 0.42
